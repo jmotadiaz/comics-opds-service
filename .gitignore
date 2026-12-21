@@ -5,12 +5,12 @@ dist/
 *.test
 
 # Local runtime configs & caches (never commit hashes or cached files)
-config.toml
+/config.toml
 *.local.toml
-cache/
-.cache/
-scratch/
-thumbs/
+/cache/
+/.cache/
+/scratch/
+/thumbs/
 
 # OS & editor files
 .DS_Store
