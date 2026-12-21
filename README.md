@@ -28,40 +28,48 @@ make build-rpi4-arm32
 make test
 ```
 
-## Probar en la Raspberry Pi (sin `systemd`)
+## Probar en la Raspberry Pi (`aarch64`, clonando el repo y sin `systemd`)
 
-Antes de instalarlo como servicio del sistema, puedes probarlo en primer plano con tu propio usuario:
+Antes de instalarlo como servicio del sistema, puedes clonar, compilar y probarlo en primer plano con tu usuario:
 
-1. **Comprobar arquitectura de la Raspberry Pi:**
+1. **Instalar Go en la Raspberry Pi (solo si no lo tienes instalado o es antiguo):**
    ```bash
-   uname -m
-   # aarch64 -> usa dist/comic-opds-linux-arm64
-   # armv7l  -> usa dist/comic-opds-linux-armv7
+   GO_VER=$(curl -fsSL "https://go.dev/VERSION?m=text" | head -n 1)
+   curl -fsSL "https://go.dev/dl/${GO_VER}.linux-arm64.tar.gz" -o "/tmp/${GO_VER}.tar.gz"
+   mkdir -p "$HOME/.local"
+   rm -rf "$HOME/.local/go"
+   tar -C "$HOME/.local" -xzf "/tmp/${GO_VER}.tar.gz"
+   rm -f "/tmp/${GO_VER}.tar.gz"
+   export PATH="$HOME/.local/go/bin:$PATH"
+   go version
    ```
+   *(El `Makefile` detecta automáticamente `$HOME/.local/go/bin/go` aunque no modifiques tu `.bashrc`.)*
 
-2. **Copiar el binario a una carpeta temporal de pruebas en la Raspberry** (desde tu PC):
+2. **Clonar el repositorio y compilar de forma nativa:**
    ```bash
-   ssh pi@<IP_RASPBERRY> "mkdir -p ~/comic-opds-test"
-   scp dist/comic-opds-linux-arm64 pi@<IP_RASPBERRY>:~/comic-opds-test/comic-opds
+   git clone <URL_DE_TU_REPO> ~/comic-opds
+   cd ~/comic-opds
+   make test
+   make build
    ```
+   Esto genera el binario nativo en `dist/comic-opds`.
 
-3. **Crear configuración temporal y contraseñas** (en la Raspberry):
+3. **Crear configuración temporal y contraseñas** (sin `sudo` ni tocar `/etc` ni `/var/cache`):
    ```bash
-   cd ~/comic-opds-test
-   chmod +x ./comic-opds
-   ./comic-opds init -config ./config.toml
+   mkdir -p ~/comic-opds-test
+   ./dist/comic-opds init -config ~/comic-opds-test/config.toml
 
-   # Usar caché local temporal en lugar de /var/cache/comic-opds
-   sed -i "s|/var/cache/comic-opds|$HOME/comic-opds-test/cache|" ./config.toml
+   # Redirigir la caché a la carpeta temporal
+   sed -i "s|/var/cache/comic-opds|$HOME/comic-opds-test/cache|" ~/comic-opds-test/config.toml
 
-   # Establecer contraseñas de prueba (admin y lector OPDS)
-   ./comic-opds set-password -role admin -config ./config.toml
-   ./comic-opds set-password -role opds -user reader -config ./config.toml
+   # Establecer contraseñas de prueba (admin y lectura OPDS)
+   ./dist/comic-opds set-password -role admin -config ~/comic-opds-test/config.toml
+   ./dist/comic-opds set-password -role opds -user reader -config ~/comic-opds-test/config.toml
    ```
 
 4. **Arrancar en primer plano para ver logs en directo:**
    ```bash
-   ./comic-opds serve -config ./config.toml
+   ./dist/comic-opds serve -config ~/comic-opds-test/config.toml
    ```
    Escuchará en `127.0.0.1:8090` (OPDS) y `127.0.0.1:8091` (Admin). Pulsa `Ctrl+C` cuando quieras pararlo.
 
@@ -71,21 +79,27 @@ Antes de instalarlo como servicio del sistema, puedes probarlo en primer plano c
    curl -I http://127.0.0.1:8091/admin/login
    ```
 
-6. **Conectar tu `lighttpd` (o probar en LAN) y abrir `/admin` + Panels:**
+6. **Conectar tu `lighttpd` y probar en navegador + Panels:**
    - Añade los bloques de `deploy/lighttpd.conf.example` en `lighttpd` apuntando a `127.0.0.1:8090` y `127.0.0.1:8091` y recarga `lighttpd`.
    - Entra en `https://admin-comics.tudominio.com`, inicia sesión y añade la ruta de tus cómics.
    - En **Panels (iPad)** añade el catálogo `https://opds.tudominio.com/opds` con el usuario `reader` y prueba a navegar carpetas y abrir `.cbr`/`.cbz`.
 
 ## Despliegue automático en Raspberry Pi 4 (`systemd` + `lighttpd`)
 
-Una vez validado en pruebas, el script `deploy/install-systemd.sh` automatiza toda la instalación (`comicopds` user, permisos, `/etc/comic-opds/config.toml`, contraseñas y unidad `systemd`):
+Una vez validado en pruebas, desde el propio repo clonado (`~/comic-opds`), el script `deploy/install-systemd.sh` detecta automáticamente `dist/comic-opds` y configura todo (`comicopds` user, permisos, `/etc/comic-opds/config.toml`, contraseñas y unidad `systemd`):
 
 ```bash
-# Desde el directorio del proyecto (o copiando deploy/ y el binario a la Raspberry):
-sudo ./deploy/install-systemd.sh --binary ~/comic-opds-test/comic-opds --comics-group pi
+cd ~/comic-opds
+sudo ./deploy/install-systemd.sh --comics-group pi
 ```
 
 *(Cambia `--comics-group pi` por el grupo propietario de tu carpeta de cómics si `comicopds` necesita pertenecer a él para leerlos; si tus cómics tienen lectura para otros `o+rX`, puedes omitir `--comics-group`).*
+
+Para futuras actualizaciones desde el repo:
+```bash
+cd ~/comic-opds
+git pull && make build && sudo ./deploy/install-systemd.sh --skip-passwords
+```
 
 Si prefieres hacerlo paso a paso de forma manual:
 

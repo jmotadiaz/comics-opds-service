@@ -62,24 +62,28 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-# Auto-detect architecture if --binary was not specified.
+# Auto-detect binary if --binary was not specified.
 if [[ -z "${BINARY_SRC}" ]]; then
   ARCH="$(uname -m)"
-  case "${ARCH}" in
-    aarch64|arm64)
-      BINARY_SRC="${REPO_DIR}/dist/comic-opds-linux-arm64"
-      ;;
-    armv7l|armv7)
-      BINARY_SRC="${REPO_DIR}/dist/comic-opds-linux-armv7"
-      ;;
-    x86_64|amd64)
-      BINARY_SRC="${REPO_DIR}/dist/comic-opds"
-      ;;
-    *)
-      echo "Error: arquitectura no reconocida (${ARCH}); usa --binary <ruta>" >&2
-      exit 1
-      ;;
-  esac
+  if [[ -f "${REPO_DIR}/dist/comic-opds" ]]; then
+    BINARY_SRC="${REPO_DIR}/dist/comic-opds"
+  else
+    case "${ARCH}" in
+      aarch64|arm64)
+        BINARY_SRC="${REPO_DIR}/dist/comic-opds-linux-arm64"
+        ;;
+      armv7l|armv7)
+        BINARY_SRC="${REPO_DIR}/dist/comic-opds-linux-armv7"
+        ;;
+      x86_64|amd64)
+        BINARY_SRC="${REPO_DIR}/dist/comic-opds"
+        ;;
+      *)
+        echo "Error: arquitectura no reconocida (${ARCH}); usa --binary <ruta>" >&2
+        exit 1
+        ;;
+    esac
+  fi
 fi
 
 if [[ ! -f "${BINARY_SRC}" ]]; then
