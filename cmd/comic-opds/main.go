@@ -91,8 +91,8 @@ Usage:
   comic-opds init [-config /etc/comic-opds/config.toml] [-force]
   comic-opds set-password -role admin|opds [-user name] [-config /etc/comic-opds/config.toml]
   comic-opds inspect [-only-solid] <file-or-dir>
-  comic-opds convert-solid [-dry-run] [-backup-dir bk] [-delete-original] [-all-cbr] [-max-width N] [-quality 82] <file-or-dir>
-  comic-opds optimize [-max-width 2000] [-quality 82] [-dry-run] [-backup-dir bk] [-delete-original] <file-or-dir>
+  comic-opds convert-solid [-dry-run] [-backup-dir bk] [-delete-original] [-all-cbr] [-max-width N] [-quality 82] [-workers 1] <file-or-dir>
+  comic-opds optimize [-max-width 2000] [-quality 82] [-workers 1] [-dry-run] [-backup-dir bk] [-delete-original] <file-or-dir>
   comic-opds version
 `, version)
 }
@@ -466,6 +466,7 @@ func runConvertSolid(args []string, optimizeMode bool) error {
 	includeZIP := fs.Bool("include-zip", defaultIncludeZIP, "also optimize existing CBZ/ZIP archives when -max-width > 0")
 	maxWidth := fs.Int("max-width", defaultMaxWidth, "downscale pages wider than N pixels to JPEG (0 = keep original images)")
 	quality := fs.Int("quality", 82, "JPEG quality when downscaling (40-95)")
+	workers := fs.Int("workers", 1, "concurrent resize workers (1 = safe low-CPU/RAM mode for Raspberry Pi; use 4-6 on desktop PC)")
 	overwrite := fs.Bool("overwrite", false, "overwrite existing .cbz files")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -488,6 +489,7 @@ func runConvertSolid(args []string, optimizeMode bool) error {
 		Overwrite:       *overwrite,
 		MaxWidth:        *maxWidth,
 		Quality:         *quality,
+		Workers:         *workers,
 	}
 
 	var converted, skipped, failed int

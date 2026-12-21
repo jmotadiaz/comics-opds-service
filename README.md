@@ -116,8 +116,10 @@ comic-opds convert-solid -dry-run /ruta/a/tus/comics
 # 3. Convertir solo los CBR sólidos a CBZ (mueve cada .cbr original a una carpeta bk/ en el mismo path)
 comic-opds convert-solid /ruta/a/tus/comics
 
-# 4. Optimizar tomos gigantes (CBR o CBZ) bajando páginas > 2000px a JPEG Retina (mueve originales a bk/)
-comic-opds optimize -max-width 2000 -quality 82 /ruta/a/tus/comics
+# 4. Optimizar tomos gigantes (CBR o CBZ) en modo seguro para Raspberry Pi (1 core, baja RAM y prioridad mínima de CPU/disco):
+GOMEMLIMIT=256MiB nice -n 19 ionice -c 3 comic-opds optimize -max-width 2000 -quality 82 -workers 1 /ruta/a/tus/comics
+
+# (En PC de escritorio puedes acelerar con -workers 6)
 
 # (Si prefieres que la carpeta de respaldo quede oculta en Panels, usa -backup-dir .bk)
 # 5. O borrar el original directamente tras verificar el nº de páginas

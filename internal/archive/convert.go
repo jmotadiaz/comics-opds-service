@@ -13,7 +13,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -272,13 +271,12 @@ func writeConvertedPages(srcPath string, info *ArchiveInfo, zw *zip.Writer, opts
 
 	workers := opts.Workers
 	if workers <= 0 {
-		workers = runtime.NumCPU()
-		if workers < 2 {
-			workers = 2
-		}
-		if workers > 6 {
-			workers = 6
-		}
+		workers = 1
+	}
+
+	// Sequential 1-page-at-a-time path: absolute minimum RAM & max 1 CPU core (ideal for Raspberry Pi).
+	if workers == 1 {
+		return writeConvertedPagesSequential(srcPath, info, zw, opts)
 	}
 
 	jobs := make(chan rawPageJob, workers)
@@ -354,6 +352,106 @@ func writeConvertedPages(srcPath string, info *ArchiveInfo, zw *zip.Writer, opts
 		return written, resized, prodErr
 	}
 	return written, resized, nil
+}
+
+func writeConvertedPagesSequential(srcPath string, info *ArchiveInfo, zw *zip.Writer, opts ConvertOptions) (written int, resized int, err error) {
+	writeOne := func(name string, modified time.Time, data []byte) error {
+		outName, outData, didResize, procErr := processPageImage(name, data, opts.MaxWidth, opts.Quality)
+		if procErr != nil {
+			return procErr
+		}
+		zh := &zip.FileHeader{
+			Name:     outName,
+			Method:   zip.Store,
+			Modified: modified,
+		}
+		w, err := zw.CreateHeader(zh)
+		if err != nil {
+			return fmt.Errorf("create zip entry %s: %w", outName, err)
+		}
+		if _, err := w.Write(outData); err != nil {
+			return fmt.Errorf("write zip entry %s: %w", outName, err)
+		}
+		written++
+		if didResize {
+			resized++
+		}
+		return nil
+	}
+
+	fallbackTime := time.Unix(0, info.ModTime)
+
+	switch info.Format {
+	case FormatRAR:
+		rc, err := rardecode.OpenReader(srcPath)
+		if err != nil {
+			return 0, 0, fmt.Errorf("open rar %s: %w", srcPath, err)
+		}
+		defer rc.Close()
+
+		for {
+			hdr, err := rc.Next()
+			if errors.Is(err, io.EOF) {
+				return written, resized, nil
+			}
+			if err != nil {
+				return written, resized, fmt.Errorf("read rar %s: %w", srcPath, err)
+			}
+			if hdr.IsDir {
+				continue
+			}
+			if _, ok := IsValidImageEntry(hdr.Name); !ok {
+				continue
+			}
+			data, err := io.ReadAll(rc)
+			if err != nil {
+				return written, resized, fmt.Errorf("read rar page %s: %w", hdr.Name, err)
+			}
+			mod := hdr.ModificationTime
+			if mod.IsZero() {
+				mod = fallbackTime
+			}
+			if err := writeOne(hdr.Name, mod, data); err != nil {
+				return written, resized, err
+			}
+		}
+
+	case FormatZIP:
+		zr, err := zip.OpenReader(srcPath)
+		if err != nil {
+			return 0, 0, fmt.Errorf("open zip %s: %w", srcPath, err)
+		}
+		defer zr.Close()
+
+		for _, f := range zr.File {
+			if f.FileInfo().IsDir() {
+				continue
+			}
+			if _, ok := IsValidImageEntry(f.Name); !ok {
+				continue
+			}
+			rc, err := f.Open()
+			if err != nil {
+				return written, resized, fmt.Errorf("open zip page %s: %w", f.Name, err)
+			}
+			data, readErr := io.ReadAll(rc)
+			_ = rc.Close()
+			if readErr != nil {
+				return written, resized, fmt.Errorf("read zip page %s: %w", f.Name, readErr)
+			}
+			mod := f.Modified
+			if mod.IsZero() {
+				mod = fallbackTime
+			}
+			if err := writeOne(f.Name, mod, data); err != nil {
+				return written, resized, err
+			}
+		}
+		return written, resized, nil
+
+	default:
+		return 0, 0, fmt.Errorf("unsupported format %q", info.Format)
+	}
 }
 
 func feedSourcePages(srcPath string, info *ArchiveInfo, jobs chan<- rawPageJob) error {
