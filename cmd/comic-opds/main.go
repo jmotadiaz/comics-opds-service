@@ -87,7 +87,7 @@ Usage:
   comic-opds init [-config /etc/comic-opds/config.toml] [-force]
   comic-opds set-password -role admin|opds [-user name] [-config /etc/comic-opds/config.toml]
   comic-opds inspect [-only-solid] <file-or-dir>
-  comic-opds convert-solid [-dry-run] [-delete-original] [-all-cbr] [-overwrite] <file-or-dir>
+  comic-opds convert-solid [-dry-run] [-backup-dir bk] [-delete-original] [-all-cbr] [-overwrite] <file-or-dir>
   comic-opds version
 `, version)
 }
@@ -363,7 +363,7 @@ func logMiddleware(tag string, next http.Handler) http.Handler {
 	})
 }
 
-func collectComicFiles(target string) ([]string, error) {
+func collectComicFiles(target string, skipDirName string) ([]string, error) {
 	st, err := os.Stat(target)
 	if err != nil {
 		return nil, err
@@ -377,7 +377,7 @@ func collectComicFiles(target string) ([]string, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if strings.HasPrefix(d.Name(), ".") && p != target {
+			if p != target && (strings.HasPrefix(d.Name(), ".") || (skipDirName != "" && d.Name() == skipDirName)) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -403,7 +403,7 @@ func runInspect(args []string) error {
 		return errors.New("usage: comic-opds inspect [-only-solid] <file-or-dir>")
 	}
 
-	files, err := collectComicFiles(fs.Arg(0))
+	files, err := collectComicFiles(fs.Arg(0), "bk")
 	if err != nil {
 		return err
 	}
@@ -444,6 +444,7 @@ func runInspect(args []string) error {
 func runConvertSolid(args []string) error {
 	fs := flag.NewFlagSet("convert-solid", flag.ExitOnError)
 	dryRun := fs.Bool("dry-run", false, "preview conversions without modifying files")
+	backupDir := fs.String("backup-dir", "bk", "subdirectory in the same folder to move original .cbr files (empty to leave in place)")
 	deleteOrig := fs.Bool("delete-original", false, "delete original .cbr after verifying the new .cbz")
 	allCBR := fs.Bool("all-cbr", false, "convert all RAR archives, not just solid ones")
 	overwrite := fs.Bool("overwrite", false, "overwrite existing .cbz files")
@@ -451,10 +452,10 @@ func runConvertSolid(args []string) error {
 		return err
 	}
 	if fs.NArg() < 1 {
-		return errors.New("usage: comic-opds convert-solid [-dry-run] [-delete-original] [-all-cbr] <file-or-dir>")
+		return errors.New("usage: comic-opds convert-solid [-dry-run] [-backup-dir bk] [-delete-original] [-all-cbr] <file-or-dir>")
 	}
 
-	files, err := collectComicFiles(fs.Arg(0))
+	files, err := collectComicFiles(fs.Arg(0), *backupDir)
 	if err != nil {
 		return err
 	}
@@ -462,6 +463,7 @@ func runConvertSolid(args []string) error {
 	opts := archive.ConvertOptions{
 		DryRun:          *dryRun,
 		DeleteOriginal:  *deleteOrig,
+		BackupDir:       *backupDir,
 		IncludeNonSolid: *allCBR,
 		Overwrite:       *overwrite,
 	}
@@ -481,14 +483,22 @@ func runConvertSolid(args []string) error {
 		}
 		converted++
 		if *dryRun {
-			fmt.Printf("[DRY-RUN] %s -> %s (%d pgs, solid=%v)\n", res.SourcePath, res.DestPath, res.Pages, res.Solid)
-		} else {
-			deletedNote := ""
+			note := ""
 			if *deleteOrig {
-				deletedNote = ", original borrado"
+				note = ", borraría original"
+			} else if res.BackupPath != "" {
+				note = ", movería original a " + res.BackupPath
+			}
+			fmt.Printf("[DRY-RUN] %s -> %s (%d pgs, solid=%v%s)\n", res.SourcePath, res.DestPath, res.Pages, res.Solid, note)
+		} else {
+			note := ""
+			if *deleteOrig {
+				note = ", original borrado"
+			} else if res.BackupPath != "" {
+				note = ", original -> " + res.BackupPath
 			}
 			fmt.Printf("[OK] %s -> %s (%d pgs, %s%s)\n",
-				res.SourcePath, res.DestPath, res.Pages, time.Since(start).Round(time.Millisecond), deletedNote)
+				res.SourcePath, res.DestPath, res.Pages, time.Since(start).Round(time.Millisecond), note)
 		}
 	}
 

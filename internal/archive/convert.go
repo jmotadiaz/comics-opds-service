@@ -15,16 +15,18 @@ import (
 
 // ConvertOptions controls CBR-to-CBZ conversion behavior.
 type ConvertOptions struct {
-	DryRun          bool // Report what would be converted without writing or deleting files
-	DeleteOriginal  bool // Remove the source .cbr after verifying the new .cbz
-	IncludeNonSolid bool // Convert all RAR archives, not just solid ones
-	Overwrite       bool // Overwrite destination .cbz if it already exists
+	DryRun          bool   // Report what would be converted without writing or deleting files
+	DeleteOriginal  bool   // Remove the source .cbr after verifying the new .cbz
+	BackupDir       string // Subdirectory in the same folder where originals are moved (e.g. "bk") when DeleteOriginal is false
+	IncludeNonSolid bool   // Convert all RAR archives, not just solid ones
+	Overwrite       bool   // Overwrite destination .cbz if it already exists
 }
 
 // ConvertResult summarizes the outcome for a single archive.
 type ConvertResult struct {
 	SourcePath string
 	DestPath   string
+	BackupPath string
 	Skipped    bool
 	SkipReason string
 	Pages      int
@@ -74,6 +76,9 @@ func ConvertToCBZ(srcPath string, opts ConvertOptions) (*ConvertResult, error) {
 	}
 
 	if opts.DryRun {
+		if !opts.DeleteOriginal && opts.BackupDir != "" && srcPath != destPath {
+			res.BackupPath = filepath.Join(filepath.Dir(srcPath), opts.BackupDir, filepath.Base(srcPath))
+		}
 		return res, nil
 	}
 
@@ -166,9 +171,21 @@ func ConvertToCBZ(srcPath string, opts ConvertOptions) (*ConvertResult, error) {
 		return nil, fmt.Errorf("rename %s -> %s: %w", tmpName, destPath, err)
 	}
 
-	if opts.DeleteOriginal && srcPath != destPath {
-		if err := os.Remove(srcPath); err != nil {
-			return res, fmt.Errorf("converted ok, but failed to delete original %s: %w", srcPath, err)
+	if srcPath != destPath {
+		if opts.DeleteOriginal {
+			if err := os.Remove(srcPath); err != nil {
+				return res, fmt.Errorf("converted ok, but failed to delete original %s: %w", srcPath, err)
+			}
+		} else if opts.BackupDir != "" {
+			bkDir := filepath.Join(dir, opts.BackupDir)
+			if err := os.MkdirAll(bkDir, 0o755); err != nil {
+				return res, fmt.Errorf("converted ok, but failed to create backup dir %s: %w", bkDir, err)
+			}
+			bkPath := filepath.Join(bkDir, filepath.Base(srcPath))
+			if err := os.Rename(srcPath, bkPath); err != nil {
+				return res, fmt.Errorf("converted ok, but failed to move original to %s: %w", bkPath, err)
+			}
+			res.BackupPath = bkPath
 		}
 	}
 

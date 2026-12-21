@@ -113,10 +113,11 @@ comic-opds inspect -only-solid /ruta/a/tus/comics
 # 2. Simular la conversión sin tocar nada en disco
 comic-opds convert-solid -dry-run /ruta/a/tus/comics
 
-# 3. Convertir solo los CBR sólidos a CBZ (conservando el .cbr original hasta verificar)
+# 3. Convertir solo los CBR sólidos a CBZ (mueve cada .cbr original a una carpeta bk/ en el mismo path)
 comic-opds convert-solid /ruta/a/tus/comics
 
-# 4. Convertir y borrar el .cbr original automáticamente tras verificar el nº de páginas
+# (Si prefieres que la carpeta de respaldo quede oculta en Panels, usa -backup-dir .bk)
+# 4. O borrar el .cbr original directamente tras verificar el nº de páginas
 comic-opds convert-solid -delete-original /ruta/a/tus/comics
 ```
 
