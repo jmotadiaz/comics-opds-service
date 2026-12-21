@@ -256,16 +256,16 @@ func runServe(args []string) error {
 		mux := http.NewServeMux()
 		opdsHandler.Routes(mux, true)
 		adminHandler.Routes(mux, false)
-		servers = append(servers, newHTTPServer(cfg.OPDS.Listen, mux))
+		servers = append(servers, newHTTPServer(cfg.OPDS.Listen, logMiddleware("http", mux)))
 		log.Printf("Listening (OPDS + Admin) on %s", cfg.OPDS.Listen)
 	} else {
 		opdsMux := http.NewServeMux()
 		opdsHandler.Routes(opdsMux, true)
-		servers = append(servers, newHTTPServer(cfg.OPDS.Listen, opdsMux))
+		servers = append(servers, newHTTPServer(cfg.OPDS.Listen, logMiddleware("opds", opdsMux)))
 
 		adminMux := http.NewServeMux()
 		adminHandler.Routes(adminMux, true)
-		servers = append(servers, newHTTPServer(cfg.Admin.Listen, adminMux))
+		servers = append(servers, newHTTPServer(cfg.Admin.Listen, logMiddleware("admin", adminMux)))
 
 		log.Printf("OPDS listening on %s", cfg.OPDS.Listen)
 		log.Printf("Admin UI listening on %s", cfg.Admin.Listen)
@@ -324,4 +324,23 @@ func newHTTPServer(addr string, handler http.Handler) *http.Server {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       90 * time.Second,
 	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func logMiddleware(tag string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		log.Printf("%s %d %s %s (%s) from=%s", tag, rec.status, r.Method, r.URL.RequestURI(), time.Since(start).Round(time.Millisecond), r.RemoteAddr)
+	})
 }
