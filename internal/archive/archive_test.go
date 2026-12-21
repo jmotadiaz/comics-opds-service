@@ -163,3 +163,52 @@ func TestInspectAndStreamMagicBytesZIPNamedCBR(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestOptimizeCBZWithMaxWidthAndBackup(t *testing.T) {
+	dir := t.TempDir()
+	comicPath := filepath.Join(dir, "Giant.cbz")
+
+	p1 := makeJPEGBytes(t, 2400, 3200, color.RGBA{R: 180, G: 40, B: 40, A: 255})
+	p2 := makeJPEGBytes(t, 1200, 1600, color.RGBA{R: 40, G: 180, B: 40, A: 255})
+
+	writeTestZIP(t, comicPath, map[string][]byte{
+		"01.jpg": p1,
+		"02.jpg": p2,
+	})
+
+	res, err := ConvertToCBZ(comicPath, ConvertOptions{
+		BackupDir:  "bk",
+		IncludeZIP: true,
+		MaxWidth:   1600,
+		Quality:    80,
+	})
+	if err != nil {
+		t.Fatalf("ConvertToCBZ failed: %v", err)
+	}
+	if res.Skipped {
+		t.Fatalf("expected optimization to run, skipped: %s", res.SkipReason)
+	}
+	if res.Pages != 2 || res.ResizedPages != 1 {
+		t.Fatalf("expected 2 pages / 1 resized, got pages=%d resized=%d", res.Pages, res.ResizedPages)
+	}
+	if res.BackupPath != filepath.Join(dir, "bk", "Giant.cbz") {
+		t.Fatalf("unexpected backup path: %s", res.BackupPath)
+	}
+	if _, err := os.Stat(res.BackupPath); err != nil {
+		t.Fatalf("backup file missing: %v", err)
+	}
+
+	// Re-running optimize must skip since all pages are now <= 1600px.
+	res2, err := ConvertToCBZ(comicPath, ConvertOptions{
+		BackupDir:  "bk",
+		IncludeZIP: true,
+		MaxWidth:   1600,
+		Quality:    80,
+	})
+	if err != nil {
+		t.Fatalf("second ConvertToCBZ failed: %v", err)
+	}
+	if !res2.Skipped {
+		t.Fatalf("expected second pass to be skipped as already optimized")
+	}
+}

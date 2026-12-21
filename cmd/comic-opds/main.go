@@ -59,7 +59,11 @@ func main() {
 			log.Fatal(err)
 		}
 	case "convert-solid":
-		if err := runConvertSolid(os.Args[2:]); err != nil {
+		if err := runConvertSolid(os.Args[2:], false); err != nil {
+			log.Fatal(err)
+		}
+	case "optimize":
+		if err := runConvertSolid(os.Args[2:], true); err != nil {
 			log.Fatal(err)
 		}
 	case "version", "-v", "--version":
@@ -87,7 +91,8 @@ Usage:
   comic-opds init [-config /etc/comic-opds/config.toml] [-force]
   comic-opds set-password -role admin|opds [-user name] [-config /etc/comic-opds/config.toml]
   comic-opds inspect [-only-solid] <file-or-dir>
-  comic-opds convert-solid [-dry-run] [-backup-dir bk] [-delete-original] [-all-cbr] [-overwrite] <file-or-dir>
+  comic-opds convert-solid [-dry-run] [-backup-dir bk] [-delete-original] [-all-cbr] [-max-width N] [-quality 82] <file-or-dir>
+  comic-opds optimize [-max-width 2000] [-quality 82] [-dry-run] [-backup-dir bk] [-delete-original] <file-or-dir>
   comic-opds version
 `, version)
 }
@@ -441,18 +446,32 @@ func runInspect(args []string) error {
 	return nil
 }
 
-func runConvertSolid(args []string) error {
-	fs := flag.NewFlagSet("convert-solid", flag.ExitOnError)
+func runConvertSolid(args []string, optimizeMode bool) error {
+	cmdName := "convert-solid"
+	defaultMaxWidth := 0
+	defaultAllCBR := false
+	defaultIncludeZIP := false
+	if optimizeMode {
+		cmdName = "optimize"
+		defaultMaxWidth = 2000
+		defaultAllCBR = true
+		defaultIncludeZIP = true
+	}
+
+	fs := flag.NewFlagSet(cmdName, flag.ExitOnError)
 	dryRun := fs.Bool("dry-run", false, "preview conversions without modifying files")
-	backupDir := fs.String("backup-dir", "bk", "subdirectory in the same folder to move original .cbr files (empty to leave in place)")
-	deleteOrig := fs.Bool("delete-original", false, "delete original .cbr after verifying the new .cbz")
-	allCBR := fs.Bool("all-cbr", false, "convert all RAR archives, not just solid ones")
+	backupDir := fs.String("backup-dir", "bk", "subdirectory in the same folder to move original files (empty to leave in place)")
+	deleteOrig := fs.Bool("delete-original", false, "delete original file after verifying the new .cbz")
+	allCBR := fs.Bool("all-cbr", defaultAllCBR, "convert all RAR archives, not just solid ones")
+	includeZIP := fs.Bool("include-zip", defaultIncludeZIP, "also optimize existing CBZ/ZIP archives when -max-width > 0")
+	maxWidth := fs.Int("max-width", defaultMaxWidth, "downscale pages wider than N pixels to JPEG (0 = keep original images)")
+	quality := fs.Int("quality", 82, "JPEG quality when downscaling (40-95)")
 	overwrite := fs.Bool("overwrite", false, "overwrite existing .cbz files")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
-		return errors.New("usage: comic-opds convert-solid [-dry-run] [-backup-dir bk] [-delete-original] [-all-cbr] <file-or-dir>")
+		return fmt.Errorf("usage: comic-opds %s [-max-width %d] [-quality 82] [-dry-run] [-backup-dir bk] [-delete-original] <file-or-dir>", cmdName, defaultMaxWidth)
 	}
 
 	files, err := collectComicFiles(fs.Arg(0), *backupDir)
@@ -465,10 +484,14 @@ func runConvertSolid(args []string) error {
 		DeleteOriginal:  *deleteOrig,
 		BackupDir:       *backupDir,
 		IncludeNonSolid: *allCBR,
+		IncludeZIP:      *includeZIP,
 		Overwrite:       *overwrite,
+		MaxWidth:        *maxWidth,
+		Quality:         *quality,
 	}
 
 	var converted, skipped, failed int
+	var totalBefore, totalAfter int64
 	for _, f := range files {
 		start := time.Now()
 		res, err := archive.ConvertToCBZ(f, opts)
@@ -489,20 +512,36 @@ func runConvertSolid(args []string) error {
 			} else if res.BackupPath != "" {
 				note = ", movería original a " + res.BackupPath
 			}
-			fmt.Printf("[DRY-RUN] %s -> %s (%d pgs, solid=%v%s)\n", res.SourcePath, res.DestPath, res.Pages, res.Solid, note)
+			fmt.Printf("[DRY-RUN] %s -> %s (%d pgs, %.1f MB, solid=%v, max-width=%d%s)\n",
+				res.SourcePath, res.DestPath, res.Pages, float64(res.SourceBytes)/(1024*1024), res.Solid, *maxWidth, note)
 		} else {
+			totalBefore += res.SourceBytes
+			totalAfter += res.DestBytes
 			note := ""
 			if *deleteOrig {
 				note = ", original borrado"
 			} else if res.BackupPath != "" {
 				note = ", original -> " + res.BackupPath
 			}
-			fmt.Printf("[OK] %s -> %s (%d pgs, %s%s)\n",
-				res.SourcePath, res.DestPath, res.Pages, time.Since(start).Round(time.Millisecond), note)
+			pct := 0.0
+			if res.SourceBytes > 0 {
+				pct = (1.0 - float64(res.DestBytes)/float64(res.SourceBytes)) * 100.0
+			}
+			fmt.Printf("[OK] %s -> %s (%d pgs, %d reescaladas, %.1f MB -> %.1f MB [%.0f%% menos], %s%s)\n",
+				res.SourcePath, res.DestPath, res.Pages, res.ResizedPages,
+				float64(res.SourceBytes)/(1024*1024), float64(res.DestBytes)/(1024*1024), pct,
+				time.Since(start).Round(time.Millisecond), note)
 		}
 	}
 
-	fmt.Printf("\nResumen: %d convertidos, %d omitidos, %d errores\n", converted, skipped, failed)
+	if !*dryRun && totalBefore > 0 {
+		pct := (1.0 - float64(totalAfter)/float64(totalBefore)) * 100.0
+		fmt.Printf("\nResumen: %d convertidos, %d omitidos, %d errores | %.1f MB -> %.1f MB (%.0f%% ahorro)\n",
+			converted, skipped, failed,
+			float64(totalBefore)/(1024*1024), float64(totalAfter)/(1024*1024), pct)
+	} else {
+		fmt.Printf("\nResumen: %d convertidos, %d omitidos, %d errores\n", converted, skipped, failed)
+	}
 	if failed > 0 {
 		return fmt.Errorf("%d conversions failed", failed)
 	}

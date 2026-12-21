@@ -116,8 +116,11 @@ comic-opds convert-solid -dry-run /ruta/a/tus/comics
 # 3. Convertir solo los CBR sólidos a CBZ (mueve cada .cbr original a una carpeta bk/ en el mismo path)
 comic-opds convert-solid /ruta/a/tus/comics
 
+# 4. Optimizar tomos gigantes (CBR o CBZ) bajando páginas > 2000px a JPEG Retina (mueve originales a bk/)
+comic-opds optimize -max-width 2000 -quality 82 /ruta/a/tus/comics
+
 # (Si prefieres que la carpeta de respaldo quede oculta en Panels, usa -backup-dir .bk)
-# 4. O borrar el .cbr original directamente tras verificar el nº de páginas
+# 5. O borrar el original directamente tras verificar el nº de páginas
 comic-opds convert-solid -delete-original /ruta/a/tus/comics
 ```
 
