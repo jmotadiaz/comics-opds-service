@@ -49,12 +49,11 @@ func NewHandler(
 }
 
 // Routes mounts the OPDS endpoints onto mux with optional Basic Auth middleware.
-func (h *Handler) Routes(mux *http.ServeMux, mountRootRedirect bool) {
+func (h *Handler) Routes(mux *http.ServeMux, mountRoot bool) {
 	wrap := h.requireAuth
-	if mountRootRedirect {
-		mux.Handle("GET /{$}", wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, "/opds", http.StatusFound)
-		})))
+	if mountRoot {
+		// Serve the OPDS root feed directly on "/" too (no 302 redirect, which can strip Basic Auth in iOS clients).
+		mux.Handle("GET /{$}", wrap(http.HandlerFunc(h.handleRoot)))
 	}
 	mux.Handle("GET /opds", wrap(http.HandlerFunc(h.handleRoot)))
 	mux.Handle("GET /opds/{$}", wrap(http.HandlerFunc(h.handleRoot)))

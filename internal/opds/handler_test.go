@@ -104,17 +104,19 @@ func TestOPDSFlowAndPSEStreaming(t *testing.T) {
 		t.Fatalf("expected 401 without auth, got %d", rec.Code)
 	}
 
-	// 2. Root feed with Basic Auth.
-	req = httptest.NewRequest(http.MethodGet, "/opds", nil)
-	req.SetBasicAuth("reader", "secret123")
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /opds status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	body := rec.Body.String()
-	if !strings.Contains(body, `xmlns:pse="http://vaemendis.net/opds-pse/ns"`) {
-		t.Fatalf("missing OPDS-PSE namespace in root feed:\n%s", body)
+	// 2. Root feed with Basic Auth (both / and /opds return 200 OK directly without redirect).
+	for _, rootPath := range []string{"/", "/opds"} {
+		req = httptest.NewRequest(http.MethodGet, rootPath, nil)
+		req.SetBasicAuth("reader", "secret123")
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, body = %s", rootPath, rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, `xmlns:pse="http://vaemendis.net/opds-pse/ns"`) {
+			t.Fatalf("missing OPDS-PSE namespace in %s feed:\n%s", rootPath, body)
+		}
 	}
 
 	// 3. Browse Library folder and verify OPDS-PSE link + pse:count="3".
