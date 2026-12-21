@@ -1,0 +1,30 @@
+[opds]
+# Bind strictly to localhost when sitting behind lighttpd
+listen = "127.0.0.1:8090"
+title = "Comics"
+page_size = 50
+auth_enabled = true
+username = "reader"
+# Set via: sudo -u comicopds /usr/local/bin/comic-opds set-password -role opds -config /etc/comic-opds/config.toml
+password_hash = ""
+
+[admin]
+listen = "127.0.0.1:8091"
+username = "admin"
+# Set via: sudo -u comicopds /usr/local/bin/comic-opds set-password -role admin -config /etc/comic-opds/config.toml
+password_hash = ""
+
+[cache]
+dir = "/var/cache/comic-opds"
+thumb_width = 320
+thumb_quality = 80
+max_thumb_mb = 256
+max_scratch_mb = 512
+max_metadata_items = 5000
+max_open_archives = 8
+persist_metadata = true
+
+# Add your comic directories (also editable live from /admin):
+# [[roots]]
+# name = "Comics"
+# path = "/mnt/comics"

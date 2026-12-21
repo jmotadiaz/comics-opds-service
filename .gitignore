@@ -1,0 +1,21 @@
+# Build outputs
+dist/
+*.exe
+*.out
+*.test
+
+# Local runtime configs & caches (never commit hashes or cached files)
+config.toml
+*.local.toml
+cache/
+.cache/
+scratch/
+thumbs/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

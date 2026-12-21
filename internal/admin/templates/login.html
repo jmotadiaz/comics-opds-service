@@ -1,0 +1,30 @@
+{{define "content"}}
+<div style="max-width: 400px; margin: 4rem auto;">
+  <div class="card">
+    <h1 style="margin-bottom: .35rem;">comic-opds Admin</h1>
+    <p class="muted" style="margin-top: 0;">Acceso de administración</p>
+
+    {{if .Error}}<div class="msg err">{{.Error}}</div>{{end}}
+
+    {{if .Disabled}}
+      <div class="msg err">
+        No hay contraseña de administrador configurada.<br>
+        Ejecuta en la Raspberry Pi:<br>
+        <code>comic-opds set-password --role admin --config {{.ConfigPath}}</code>
+      </div>
+    {{else}}
+      <form method="POST" action="/admin/login">
+        <div class="field" style="margin-bottom: .75rem;">
+          <label for="username">Usuario</label>
+          <input id="username" name="username" type="text" value="{{.DefaultUser}}" autocomplete="username" required>
+        </div>
+        <div class="field" style="margin-bottom: 1rem;">
+          <label for="password">Contraseña</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+        </div>
+        <button type="submit" style="width: 100%;">Entrar</button>
+      </form>
+    {{end}}
+  </div>
+</div>
+{{end}}

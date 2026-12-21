@@ -1,0 +1,72 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.PageTitle}} · comic-opds</title>
+  <style>
+    :root {
+      --bg: #0f1117; --card: #181c26; --border: #2a3142;
+      --text: #e6eaf2; --muted: #9aa4b8; --accent: #5b8cff;
+      --danger: #e05252; --ok: #3fbf7f; --warn: #e0a83a;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f4f6fa; --card: #ffffff; --border: #dce1eb;
+        --text: #1c2230; --muted: #5f6b82; --accent: #2c62eb;
+        --danger: #c93b3b; --ok: #1f8f57; --warn: #b37d10;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.5;
+    }
+    .wrap { max-width: 960px; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; gap: 1rem; flex-wrap: wrap; }
+    h1 { font-size: 1.35rem; margin: 0; }
+    h2 { font-size: 1.05rem; margin: 0 0 .85rem; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 10px; padding: 1.15rem 1.25rem; margin-bottom: 1.1rem;
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .8rem; }
+    .stat { padding: .75rem; border: 1px solid var(--border); border-radius: 8px; }
+    .stat .label { font-size: .78rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    .stat .val { font-size: 1.15rem; font-weight: 600; margin-top: .2rem; }
+    .stat .sub { font-size: .8rem; color: var(--muted); }
+    .msg { padding: .75rem 1rem; border-radius: 8px; margin-bottom: 1rem; font-size: .92rem; }
+    .msg.ok { background: color-mix(in srgb, var(--ok) 15%, transparent); border: 1px solid var(--ok); }
+    .msg.err { background: color-mix(in srgb, var(--danger) 15%, transparent); border: 1px solid var(--danger); }
+    table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    th, td { text-align: left; padding: .55rem .5rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; font-size: .82rem; }
+    .row { display: flex; gap: .75rem; flex-wrap: wrap; align-items: end; }
+    .field { display: flex; flex-direction: column; gap: .25rem; flex: 1; min-width: 170px; }
+    label { font-size: .84rem; color: var(--muted); }
+    input[type="text"], input[type="password"], input[type="number"] {
+      width: 100%; padding: .5rem .65rem; border-radius: 6px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: .92rem;
+    }
+    .check { display: flex; align-items: center; gap: .45rem; font-size: .92rem; margin: .5rem 0; color: var(--text); }
+    button {
+      padding: .52rem .9rem; border-radius: 6px; border: 1px solid transparent;
+      background: var(--accent); color: #fff; font-weight: 500; cursor: pointer; font-size: .88rem;
+    }
+    button:hover { opacity: .92; }
+    button.sec { background: transparent; border-color: var(--border); color: var(--text); }
+    button.danger { background: var(--danger); }
+    .badge { display: inline-block; padding: .15rem .5rem; border-radius: 99px; font-size: .76rem; font-weight: 600; }
+    .badge.ok { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
+    .badge.err { background: color-mix(in srgb, var(--danger) 20%, transparent); color: var(--danger); }
+    .muted { color: var(--muted); font-size: .85rem; }
+    code { font-family: ui-monospace, monospace; font-size: .86rem; background: var(--bg); padding: .12rem .35rem; border-radius: 4px; }
+    .actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    {{template "content" .}}
+  </div>
+</body>
+</html>{{end}}

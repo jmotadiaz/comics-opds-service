@@ -1,0 +1,327 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/term"
+
+	"comic-opds/internal/admin"
+	"comic-opds/internal/archive"
+	"comic-opds/internal/auth"
+	"comic-opds/internal/cache"
+	"comic-opds/internal/config"
+	"comic-opds/internal/opds"
+)
+
+var version = "0.1.0"
+
+const defaultConfigPath = "/etc/comic-opds/config.toml"
+
+func main() {
+	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
+	log.SetPrefix("[comic-opds] ")
+
+	if len(os.Args) < 2 {
+		if err := runServe(nil); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
+	switch os.Args[1] {
+	case "serve":
+		if err := runServe(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+	case "init":
+		if err := runInit(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+	case "set-password":
+		if err := runSetPassword(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+	case "version", "-v", "--version":
+		fmt.Printf("comic-opds %s\n", version)
+	case "help", "-h", "--help":
+		printUsage()
+	default:
+		// Support passing flags directly (e.g. comic-opds -config ./config.toml)
+		if strings.HasPrefix(os.Args[1], "-") {
+			if err := runServe(os.Args[1:]); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
+		printUsage()
+		os.Exit(2)
+	}
+}
+
+func printUsage() {
+	fmt.Fprintf(os.Stderr, `comic-opds %s — lightweight filesystem-first OPDS-PSE server for comics
+
+Usage:
+  comic-opds serve [-config /etc/comic-opds/config.toml]
+  comic-opds init [-config /etc/comic-opds/config.toml] [-force]
+  comic-opds set-password -role admin|opds [-user name] [-config /etc/comic-opds/config.toml]
+  comic-opds version
+`, version)
+}
+
+func runInit(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	cfgPath := fs.String("config", defaultConfigPath, "path to config.toml")
+	force := fs.Bool("force", false, "overwrite existing config file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	if !*force {
+		if _, err := os.Stat(*cfgPath); err == nil {
+			return fmt.Errorf("config already exists at %s (use -force to overwrite)", *cfgPath)
+		}
+	}
+	if err := config.SaveAtomic(*cfgPath, config.Default()); err != nil {
+		return err
+	}
+	fmt.Printf("Initialized config at %s (mode 0600)\n", *cfgPath)
+	return nil
+}
+
+func runSetPassword(args []string) error {
+	fs := flag.NewFlagSet("set-password", flag.ExitOnError)
+	cfgPath := fs.String("config", defaultConfigPath, "path to config.toml")
+	role := fs.String("role", "admin", "credential role to update: admin or opds")
+	user := fs.String("user", "", "optional new username for the role")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	roleVal := strings.ToLower(strings.TrimSpace(*role))
+	if roleVal != "admin" && roleVal != "opds" {
+		return fmt.Errorf("invalid -role %q (expected 'admin' or 'opds')", *role)
+	}
+
+	mgr, err := config.LoadManager(*cfgPath, true)
+	if err != nil {
+		return err
+	}
+
+	password, err := promptPassword(roleVal)
+	if err != nil {
+		return err
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return err
+	}
+
+	err = mgr.Update(func(c *config.Config) error {
+		switch roleVal {
+		case "admin":
+			if strings.TrimSpace(*user) != "" {
+				c.Admin.Username = strings.TrimSpace(*user)
+			}
+			c.Admin.PasswordHash = hash
+		case "opds":
+			if strings.TrimSpace(*user) != "" {
+				c.OPDS.Username = strings.TrimSpace(*user)
+			}
+			c.OPDS.PasswordHash = hash
+			c.OPDS.AuthEnabled = true
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Updated %s credentials in %s\n", roleVal, *cfgPath)
+	return nil
+}
+
+func promptPassword(role string) (string, error) {
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		scanner := bufio.NewScanner(os.Stdin)
+		if !scanner.Scan() {
+			return "", errors.New("no password provided on stdin")
+		}
+		pass := strings.TrimRight(scanner.Text(), "\r\n")
+		if len(pass) == 0 {
+			return "", errors.New("password cannot be empty")
+		}
+		return pass, nil
+	}
+
+	fmt.Fprintf(os.Stderr, "New %s password: ", role)
+	p1, err := term.ReadPassword(fd)
+	fmt.Fprintln(os.Stderr)
+	if err != nil {
+		return "", err
+	}
+	if len(p1) == 0 {
+		return "", errors.New("password cannot be empty")
+	}
+
+	fmt.Fprintf(os.Stderr, "Confirm %s password: ", role)
+	p2, err := term.ReadPassword(fd)
+	fmt.Fprintln(os.Stderr)
+	if err != nil {
+		return "", err
+	}
+	if string(p1) != string(p2) {
+		return "", errors.New("passwords do not match")
+	}
+	return string(p1), nil
+}
+
+func runServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	cfgPath := fs.String("config", defaultConfigPath, "path to config.toml")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	mgr, err := config.LoadManager(*cfgPath, true)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	cfg := mgr.Get()
+
+	scratchDir := filepath.Join(cfg.Cache.Dir, "scratch")
+	thumbDir := filepath.Join(cfg.Cache.Dir, "thumbs")
+	metaPath := filepath.Join(cfg.Cache.Dir, "metadata.json")
+
+	scratch, err := archive.NewScratchCache(scratchDir, cfg.Cache.MaxScratchMB*1024*1024)
+	if err != nil {
+		return err
+	}
+	engine := archive.NewEngine(scratch, cfg.Cache.MaxOpenArchives)
+	defer engine.Close()
+
+	metaCache := cache.NewMetadataCache(metaPath, cfg.Cache.MaxMetadataItems, cfg.Cache.PersistMetadata)
+	defer metaCache.Close()
+
+	thumbCache, err := cache.NewThumbnailCache(
+		thumbDir,
+		cfg.Cache.ThumbWidth,
+		cfg.Cache.ThumbQuality,
+		cfg.Cache.MaxThumbMB*1024*1024,
+		engine,
+	)
+	if err != nil {
+		return err
+	}
+
+	authCache := auth.NewBasicAuthCache(10 * time.Minute)
+	sessions := auth.NewSessionManager("comic_opds_admin", 12*time.Hour)
+
+	mgr.OnChange(func(next config.Config) {
+		authCache.Invalidate()
+		scratch.SetMaxBytes(next.Cache.MaxScratchMB * 1024 * 1024)
+		engine.SetMaxOpen(next.Cache.MaxOpenArchives)
+		metaCache.UpdateConfig(next.Cache.MaxMetadataItems, next.Cache.PersistMetadata)
+		thumbCache.UpdateConfig(next.Cache.ThumbWidth, next.Cache.ThumbQuality, next.Cache.MaxThumbMB*1024*1024)
+	})
+
+	opdsHandler := opds.NewHandler(mgr, authCache, engine, metaCache, thumbCache)
+	adminHandler, err := admin.NewHandler(mgr, sessions, authCache, metaCache, thumbCache, scratch)
+	if err != nil {
+		return err
+	}
+
+	if cfg.Admin.PasswordHash == "" {
+		log.Printf("WARNING: admin password is not set; /admin is disabled until you run: comic-opds set-password -role admin -config %s", *cfgPath)
+	}
+	if cfg.OPDS.AuthEnabled && cfg.OPDS.PasswordHash == "" {
+		log.Printf("WARNING: OPDS auth is enabled without a reader password; run: comic-opds set-password -role opds -config %s", *cfgPath)
+	}
+
+	var servers []*http.Server
+	if cfg.OPDS.Listen == cfg.Admin.Listen {
+		mux := http.NewServeMux()
+		opdsHandler.Routes(mux, true)
+		adminHandler.Routes(mux, false)
+		servers = append(servers, newHTTPServer(cfg.OPDS.Listen, mux))
+		log.Printf("Listening (OPDS + Admin) on %s", cfg.OPDS.Listen)
+	} else {
+		opdsMux := http.NewServeMux()
+		opdsHandler.Routes(opdsMux, true)
+		servers = append(servers, newHTTPServer(cfg.OPDS.Listen, opdsMux))
+
+		adminMux := http.NewServeMux()
+		adminHandler.Routes(adminMux, true)
+		servers = append(servers, newHTTPServer(cfg.Admin.Listen, adminMux))
+
+		log.Printf("OPDS listening on %s", cfg.OPDS.Listen)
+		log.Printf("Admin UI listening on %s", cfg.Admin.Listen)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, len(servers))
+	var wg sync.WaitGroup
+	for i, srv := range servers {
+		var certFile, keyFile string
+		if i == 0 {
+			certFile, keyFile = cfg.OPDS.CertFile, cfg.OPDS.KeyFile
+		} else {
+			certFile, keyFile = cfg.Admin.CertFile, cfg.Admin.KeyFile
+		}
+		wg.Add(1)
+		go func(s *http.Server, cert, key string) {
+			defer wg.Done()
+			var err error
+			if cert != "" && key != "" {
+				err = s.ListenAndServeTLS(cert, key)
+			} else {
+				err = s.ListenAndServe()
+			}
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("server %s: %w", s.Addr, err)
+			}
+		}(srv, certFile, keyFile)
+	}
+
+	select {
+	case <-ctx.Done():
+		log.Println("Shutting down gracefully...")
+	case err := <-errCh:
+		stop()
+		return err
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, srv := range servers {
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("shutdown %s: %v", srv.Addr, err)
+		}
+	}
+	wg.Wait()
+	return nil
+}
+
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       90 * time.Second,
+	}
+}

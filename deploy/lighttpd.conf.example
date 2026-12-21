@@ -1,0 +1,34 @@
+# Example lighttpd reverse proxy configuration for comic-opds
+# Requires: lighty-enable-mod proxy
+
+$HTTP["host"] == "opds.tudominio.com" {
+    proxy.server = (
+        "" => (
+            (
+                "host" => "127.0.0.1",
+                "port" => 8090
+            )
+        )
+    )
+    proxy.forwarded = (
+        "for"   => 1,
+        "proto" => 1,
+        "host"  => 1
+    )
+}
+
+$HTTP["host"] == "admin-comics.tudominio.com" {
+    proxy.server = (
+        "" => (
+            (
+                "host" => "127.0.0.1",
+                "port" => 8091
+            )
+        )
+    )
+    proxy.forwarded = (
+        "for"   => 1,
+        "proto" => 1,
+        "host"  => 1
+    )
+}

@@ -1,0 +1,162 @@
+{{define "content"}}
+<header>
+  <div>
+    <h1>comic-opds · Administración</h1>
+    <div class="muted">OPDS: <code>{{.Config.OPDS.Listen}}</code> · Admin: <code>{{.Config.Admin.Listen}}</code> · Config: <code>{{.ConfigPath}}</code></div>
+  </div>
+  <form method="POST" action="/admin/logout">
+    <button type="submit" class="sec">Cerrar sesión ({{.AdminUser}})</button>
+  </form>
+</header>
+
+{{if .FlashOK}}<div class="msg ok">{{.FlashOK}}</div>{{end}}
+{{if .FlashErr}}<div class="msg err">{{.FlashErr}}</div>{{end}}
+
+<section class="card">
+  <h2>Estado y Cachés</h2>
+  <div class="grid">
+    <div class="stat">
+      <div class="label">Memoria Go (Heap / Sys)</div>
+      <div class="val">{{.MemAllocMB}} / {{.MemSysMB}} MB</div>
+      <div class="sub">Uptime: {{.Uptime}}</div>
+    </div>
+    <div class="stat">
+      <div class="label">Metadatos (RAM LRU)</div>
+      <div class="val">{{.MetaStats.Items}} / {{.MetaStats.MaxItems}}</div>
+      <div class="sub">Hits: {{.MetaStats.Hits}} · Misses: {{.MetaStats.Misses}}</div>
+    </div>
+    <div class="stat">
+      <div class="label">Miniaturas (Disco)</div>
+      <div class="val">{{.ThumbSizeMB}} / {{.ThumbMaxMB}} MB</div>
+      <div class="sub">{{.ThumbStats.Files}} portadas cacheadas</div>
+    </div>
+    <div class="stat">
+      <div class="label">Scratch CBR sólidos</div>
+      <div class="val">{{.ScratchSizeMB}} / {{.ScratchMaxMB}} MB</div>
+      <div class="sub">{{.ScratchStats.Entries}} cómics activos</div>
+    </div>
+  </div>
+  <div class="actions" style="margin-top: .9rem;">
+    <form method="POST" action="/admin/cache/purge"><input type="hidden" name="target" value="thumbs"><button type="submit" class="sec">Limpiar miniaturas</button></form>
+    <form method="POST" action="/admin/cache/purge"><input type="hidden" name="target" value="scratch"><button type="submit" class="sec">Limpiar scratch CBR</button></form>
+    <form method="POST" action="/admin/cache/purge"><input type="hidden" name="target" value="meta"><button type="submit" class="sec">Limpiar metadatos</button></form>
+    <form method="POST" action="/admin/cache/purge"><input type="hidden" name="target" value="all"><button type="submit" class="danger">Limpiar todo</button></form>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Carpetas raíz de cómics</h2>
+  {{if .Roots}}
+    <table>
+      <thead><tr><th>Nombre</th><th>Ruta en disco</th><th>Estado</th><th></th></tr></thead>
+      <tbody>
+        {{range .Roots}}
+        <tr>
+          <td><strong>{{.Name}}</strong></td>
+          <td><code>{{.Path}}</code></td>
+          <td>
+            {{if .OK}}<span class="badge ok">OK</span>{{else}}<span class="badge err">{{.Status}}</span>{{end}}
+          </td>
+          <td style="text-align: right;">
+            <form method="POST" action="/admin/roots/delete" style="display:inline;">
+              <input type="hidden" name="name" value="{{.Name}}">
+              <button type="submit" class="sec">Eliminar</button>
+            </form>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  {{else}}
+    <p class="muted">No hay carpetas raíz configuradas todavía.</p>
+  {{end}}
+
+  <form method="POST" action="/admin/roots/add" class="row" style="margin-top: 1rem;">
+    <div class="field">
+      <label for="root_name">Nombre visible en Panels</label>
+      <input id="root_name" name="name" type="text" placeholder="Ej: Marvel, Manga, Europeos" required>
+    </div>
+    <div class="field" style="flex: 2;">
+      <label for="root_path">Ruta absoluta en la Raspberry</label>
+      <input id="root_path" name="path" type="text" placeholder="/mnt/comics/marvel" required>
+    </div>
+    <button type="submit">Añadir carpeta</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>OPDS y Credenciales de lectura (Panels)</h2>
+  <form method="POST" action="/admin/opds">
+    <div class="row">
+      <div class="field">
+        <label for="opds_title">Título del catálogo OPDS</label>
+        <input id="opds_title" name="title" type="text" value="{{.Config.OPDS.Title}}" required>
+      </div>
+      <div class="field">
+        <label for="page_size">Elementos por página OPDS</label>
+        <input id="page_size" name="page_size" type="number" min="10" max="500" value="{{.Config.OPDS.PageSize}}" required>
+      </div>
+    </div>
+    <label class="check">
+      <input type="checkbox" name="auth_enabled" {{if .Config.OPDS.AuthEnabled}}checked{{end}}>
+      Exigir HTTP Basic Auth en OPDS
+    </label>
+    <div class="row" style="margin-top: .5rem;">
+      <div class="field">
+        <label for="opds_user">Usuario de lectura</label>
+        <input id="opds_user" name="username" type="text" value="{{.Config.OPDS.Username}}" required>
+      </div>
+      <div class="field">
+        <label for="opds_pass">Nueva contraseña de lectura {{if .HasOPDSPassword}}(dejar vacío para mantener){{else}}(sin configurar){{end}}</label>
+        <input id="opds_pass" name="password" type="password" autocomplete="new-password" placeholder="••••••••">
+      </div>
+      <button type="submit">Guardar OPDS</button>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Límites de caché</h2>
+  <form method="POST" action="/admin/cache/config">
+    <div class="row">
+      <div class="field">
+        <label for="thumb_width">Ancho miniatura (px)</label>
+        <input id="thumb_width" name="thumb_width" type="number" min="120" max="1200" value="{{.Config.Cache.ThumbWidth}}">
+      </div>
+      <div class="field">
+        <label for="thumb_quality">Calidad JPEG (40–95)</label>
+        <input id="thumb_quality" name="thumb_quality" type="number" min="40" max="95" value="{{.Config.Cache.ThumbQuality}}">
+      </div>
+      <div class="field">
+        <label for="max_thumb_mb">Máx. miniaturas (MB)</label>
+        <input id="max_thumb_mb" name="max_thumb_mb" type="number" min="16" max="4096" value="{{.Config.Cache.MaxThumbMB}}">
+      </div>
+      <div class="field">
+        <label for="max_scratch_mb">Máx. scratch CBR (MB)</label>
+        <input id="max_scratch_mb" name="max_scratch_mb" type="number" min="64" max="8192" value="{{.Config.Cache.MaxScratchMB}}">
+      </div>
+    </div>
+    <label class="check" style="margin-top: .75rem;">
+      <input type="checkbox" name="persist_metadata" {{if .Config.Cache.PersistMetadata}}checked{{end}}>
+      Persistir caché de metadatos en disco entre reinicios
+    </label>
+    <button type="submit" style="margin-top: .5rem;">Guardar límites</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Cambiar contraseña de administrador</h2>
+  <form method="POST" action="/admin/password" class="row">
+    <div class="field">
+      <label for="current_password">Contraseña actual</label>
+      <input id="current_password" name="current_password" type="password" autocomplete="current-password" required>
+    </div>
+    <div class="field">
+      <label for="new_password">Nueva contraseña</label>
+      <input id="new_password" name="new_password" type="password" autocomplete="new-password" required>
+    </div>
+    <button type="submit">Actualizar contraseña</button>
+  </form>
+  <p class="muted" style="margin-bottom: 0;">Para cambiar los puertos de escucha, edita <code>{{.ConfigPath}}</code> y reinicia el servicio <code>systemd</code>.</p>
+</section>
+{{end}}
