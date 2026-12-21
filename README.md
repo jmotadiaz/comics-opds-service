@@ -32,18 +32,19 @@ make test
 
 Antes de instalarlo como servicio del sistema, puedes clonar, compilar y probarlo en primer plano con tu usuario:
 
-1. **Instalar Go en la Raspberry Pi (solo si no lo tienes instalado o es antiguo):**
-   ```bash
-   GO_VER=$(curl -fsSL "https://go.dev/VERSION?m=text" | head -n 1)
-   curl -fsSL "https://go.dev/dl/${GO_VER}.linux-arm64.tar.gz" -o "/tmp/${GO_VER}.tar.gz"
-   mkdir -p "$HOME/.local"
-   rm -rf "$HOME/.local/go"
-   tar -C "$HOME/.local" -xzf "/tmp/${GO_VER}.tar.gz"
-   rm -f "/tmp/${GO_VER}.tar.gz"
-   export PATH="$HOME/.local/go/bin:$PATH"
-   go version
-   ```
-   *(El `Makefile` detecta automáticamente `$HOME/.local/go/bin/go` aunque no modifiques tu `.bashrc`.)*
+1. **Instalar Go en la Raspberry Pi:**
+   - **En DietPi (recomendado):**
+     ```bash
+     sudo dietpi-software install 188
+     ```
+     *(Descarga automáticamente la última versión oficial de Go para `arm64` en `/usr/local/go/bin`; el `Makefile` la detecta incluso sin reiniciar la sesión SSH.)*
+   - **En otro Raspberry Pi OS / Debian sin DietPi:**
+     ```bash
+     GO_VER=$(curl -fsSL "https://go.dev/VERSION?m=text" | head -n 1)
+     curl -fsSL "https://go.dev/dl/${GO_VER}.linux-arm64.tar.gz" -o "/tmp/${GO_VER}.tar.gz"
+     mkdir -p "$HOME/.local" && rm -rf "$HOME/.local/go"
+     tar -C "$HOME/.local" -xzf "/tmp/${GO_VER}.tar.gz" && rm -f "/tmp/${GO_VER}.tar.gz"
+     ```
 
 2. **Clonar el repositorio y compilar de forma nativa:**
    ```bash
@@ -90,10 +91,10 @@ Una vez validado en pruebas, desde el propio repo clonado (`~/comic-opds`), el s
 
 ```bash
 cd ~/comic-opds
-sudo ./deploy/install-systemd.sh --comics-group pi
+sudo ./deploy/install-systemd.sh --comics-group dietpi
 ```
 
-*(Cambia `--comics-group pi` por el grupo propietario de tu carpeta de cómics si `comicopds` necesita pertenecer a él para leerlos; si tus cómics tienen lectura para otros `o+rX`, puedes omitir `--comics-group`).*
+*(Cambia `--comics-group dietpi` por el grupo propietario de tu carpeta de cómics si es otro; si tus cómics tienen lectura para otros `o+rX`, puedes omitir `--comics-group`).*
 
 Para futuras actualizaciones desde el repo:
 ```bash

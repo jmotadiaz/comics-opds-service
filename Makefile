@@ -1,7 +1,7 @@
 BINARY := comic-opds
 VERSION := 0.1.0
 LDFLAGS := -s -w -X main.version=$(VERSION)
-GO := $(shell which go 2>/dev/null || echo $(HOME)/.local/go/bin/go)
+GO := $(shell command -v go 2>/dev/null || ([ -x /usr/local/go/bin/go ] && echo /usr/local/go/bin/go) || echo $(HOME)/.local/go/bin/go)
 
 .PHONY: build build-rpi4 build-rpi4-arm32 test clean
 
