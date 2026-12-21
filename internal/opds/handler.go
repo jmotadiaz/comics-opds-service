@@ -360,7 +360,8 @@ func (h *Handler) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	etag := pageETag(rp.ID, info.ModTime, info.FileSize, pageIdx)
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	// Prevent iOS URLCache from persisting large streamed comic pages on disk (low-storage iPad).
+	w.Header().Set("Cache-Control", "no-store")
 	if matchETag(r.Header.Get("If-None-Match"), etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return

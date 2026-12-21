@@ -157,6 +157,9 @@ func TestOPDSFlowAndPSEStreaming(t *testing.T) {
 	if !bytes.Equal(rec.Body.Bytes(), pageBytes[1]) {
 		t.Fatalf("streamed page 1 bytes differ from original")
 	}
+	if gotCC := rec.Header().Get("Cache-Control"); gotCC != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store on streamed page, got %q", gotCC)
+	}
 	etag := rec.Header().Get("ETag")
 	if etag == "" {
 		t.Fatalf("expected ETag header on streamed page")
