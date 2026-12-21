@@ -62,14 +62,14 @@ type Config struct {
 func Default() Config {
 	return Config{
 		OPDS: OPDSConfig{
-			Listen:      "127.0.0.1:8090",
+			Listen:      "0.0.0.0:8090",
 			Title:       "Comics",
 			PageSize:    50,
 			AuthEnabled: true,
 			Username:    "reader",
 		},
 		Admin: AdminConfig{
-			Listen:   "127.0.0.1:8091",
+			Listen:   "0.0.0.0:8091",
 			Username: "admin",
 		},
 		Cache: CacheConfig{

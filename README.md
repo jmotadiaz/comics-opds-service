@@ -72,7 +72,7 @@ Antes de instalarlo como servicio del sistema, puedes clonar, compilar y probarl
    ```bash
    ./dist/comic-opds serve -config ~/comic-opds-test/config.toml
    ```
-   Escuchará en `127.0.0.1:8090` (OPDS) y `127.0.0.1:8091` (Admin). Pulsa `Ctrl+C` cuando quieras pararlo.
+   Escuchará en `0.0.0.0:8090` (OPDS) y `0.0.0.0:8091` (Admin), accesible tanto desde toda la red local (`http://<IP_RASPBERRY>:8090/opds` y `:8091`) como a través de `lighttpd`. Pulsa `Ctrl+C` cuando quieras pararlo.
 
 5. **Verificación rápida desde otra terminal SSH en la Raspberry:**
    ```bash
@@ -121,7 +121,7 @@ Si prefieres hacerlo paso a paso de forma manual:
    sudo -u comicopds /usr/local/bin/comic-opds init -config /etc/comic-opds/config.toml
    ```
 
-3. **Ajustar puertos libres** en `/etc/comic-opds/config.toml` (por defecto `127.0.0.1:8090` para OPDS y `127.0.0.1:8091` para Admin).
+3. **Ajustar puertos libres** en `/etc/comic-opds/config.toml` (por defecto `0.0.0.0:8090` para OPDS y `0.0.0.0:8091` para Admin).
 
 4. **Establecer contraseñas (sin exponerlas en historial ni `systemd`):**
    ```bash

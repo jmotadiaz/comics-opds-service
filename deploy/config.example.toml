@@ -1,6 +1,6 @@
 [opds]
-# Bind strictly to localhost when sitting behind lighttpd
-listen = "127.0.0.1:8090"
+# Listen on all LAN interfaces (also reachable via 127.0.0.1 from lighttpd)
+listen = "0.0.0.0:8090"
 title = "Comics"
 page_size = 50
 auth_enabled = true
@@ -9,7 +9,7 @@ username = "reader"
 password_hash = ""
 
 [admin]
-listen = "127.0.0.1:8091"
+listen = "0.0.0.0:8091"
 username = "admin"
 # Set via: sudo -u comicopds /usr/local/bin/comic-opds set-password -role admin -config /etc/comic-opds/config.toml
 password_hash = ""
