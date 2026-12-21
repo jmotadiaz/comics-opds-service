@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -159,7 +160,7 @@ func (t *ThumbnailCache) generate(comicPath string, info *archive.ArchiveInfo, w
 	t.sem <- struct{}{}
 	defer func() { <-t.sem }()
 
-	rc, _, _, err := t.engine.OpenPage(comicPath, info, 0)
+	rc, _, _, err := t.engine.OpenPage(context.Background(), comicPath, info, 0)
 	if err != nil {
 		return "", fmt.Errorf("open cover page: %w", err)
 	}

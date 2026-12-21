@@ -3,6 +3,7 @@ package archive
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -137,7 +138,7 @@ func TestInspectAndStreamMagicBytesZIPNamedCBR(t *testing.T) {
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
-				rc, mime, size, err := engine.OpenPage(comicPath, info, i)
+				rc, mime, size, err := engine.OpenPage(context.Background(), comicPath, info, i)
 				if err != nil {
 					t.Errorf("OpenPage(%d): %v", i, err)
 					return

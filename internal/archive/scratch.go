@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -24,13 +25,17 @@ type ScratchStats struct {
 }
 
 type inflightExtract struct {
-	done chan struct{}
-	dir  string
-	err  error
+	mu        sync.Mutex
+	cond      *sync.Cond
+	dir       string
+	extracted map[int]bool
+	done      bool
+	err       error
 }
 
 // ScratchCache unpacks solid CBR archives sequentially once into a bounded
-// LRU directory on disk so subsequent page requests are served in ~1-2ms.
+// LRU directory on disk, serving each page progressively the instant it is
+// extracted instead of blocking until the entire comic finishes unpacking.
 type ScratchCache struct {
 	mu       sync.Mutex
 	dir      string
@@ -71,7 +76,7 @@ func ScratchKey(path string, modTime, size int64) string {
 	return hex.EncodeToString(h.Sum(nil))[:24]
 }
 
-// PagePath returns the extracted page path if the archive is already unpacked.
+// PagePath returns the extracted page path if already present on disk.
 func (s *ScratchCache) PagePath(key string, pageIdx int, ext string) (string, bool) {
 	target := filepath.Join(s.dir, key, pageFileName(pageIdx, ext))
 	if st, err := os.Stat(target); err == nil && !st.IsDir() {
@@ -82,48 +87,97 @@ func (s *ScratchCache) PagePath(key string, pageIdx int, ext string) (string, bo
 	return "", false
 }
 
-// EnsureExtracted unpacks all image entries of a solid RAR sequentially once,
-// coalescing concurrent requests for the same archive.
-func (s *ScratchCache) EnsureExtracted(archivePath string, info *ArchiveInfo) (string, error) {
+// WaitForPage ensures progressive extraction of a solid RAR is running and
+// returns the disk path of pageIdx as soon as that specific page is unpacked,
+// respecting ctx cancellation without aborting background progress for other pages.
+func (s *ScratchCache) WaitForPage(ctx context.Context, archivePath string, info *ArchiveInfo, pageIdx int, ext string) (string, error) {
 	key := ScratchKey(archivePath, info.ModTime, info.FileSize)
 	finalDir := filepath.Join(s.dir, key)
-	readyMarker := filepath.Join(finalDir, ".ready")
+	targetPath := filepath.Join(finalDir, pageFileName(pageIdx, ext))
 
-	if _, err := os.Stat(readyMarker); err == nil {
+	// Fast path: page already on disk (either fully unpacked or already passed by progressive worker).
+	if st, err := os.Stat(targetPath); err == nil && !st.IsDir() {
 		now := time.Now()
 		_ = os.Chtimes(finalDir, now, now)
-		return finalDir, nil
+		return targetPath, nil
 	}
 
 	s.mu.Lock()
-	if call, ok := s.inflight[key]; ok {
-		s.mu.Unlock()
-		<-call.done
-		return call.dir, call.err
+	call, exists := s.inflight[key]
+	if !exists {
+		call = &inflightExtract{
+			dir:       finalDir,
+			extracted: make(map[int]bool, len(info.Pages)),
+		}
+		call.cond = sync.NewCond(&call.mu)
+		s.inflight[key] = call
+		go s.runProgressiveExtract(key, archivePath, info, call)
 	}
-	call := &inflightExtract{done: make(chan struct{})}
-	s.inflight[key] = call
 	s.mu.Unlock()
 
-	dir, err := s.extractSolidRAR(archivePath, info, finalDir)
+	// Wake condition waiter if the caller's HTTP context is cancelled.
+	stopWatch := context.AfterFunc(ctx, func() {
+		call.mu.Lock()
+		call.cond.Broadcast()
+		call.mu.Unlock()
+	})
+	defer stopWatch()
+
+	call.mu.Lock()
+	defer call.mu.Unlock()
+	for {
+		if call.extracted[pageIdx] {
+			return targetPath, nil
+		}
+		if call.done {
+			if call.err != nil {
+				return "", call.err
+			}
+			if st, err := os.Stat(targetPath); err == nil && !st.IsDir() {
+				return targetPath, nil
+			}
+			return "", fmt.Errorf("page %d not found after solid rar extraction", pageIdx)
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		call.cond.Wait()
+	}
+}
+
+func (s *ScratchCache) runProgressiveExtract(key, archivePath string, info *ArchiveInfo, call *inflightExtract) {
+	err := s.extractSolidRARProgressive(archivePath, info, call)
+
+	call.mu.Lock()
+	call.done = true
+	call.err = err
+	call.cond.Broadcast()
+	call.mu.Unlock()
 
 	s.mu.Lock()
-	call.dir = dir
-	call.err = err
-	close(call.done)
 	delete(s.inflight, key)
 	s.mu.Unlock()
 
 	if err == nil {
 		_ = s.evictIfNeeded(key)
 	}
-	return dir, err
 }
 
-func (s *ScratchCache) extractSolidRAR(archivePath string, info *ArchiveInfo, finalDir string) (string, error) {
-	// Re-check in case another goroutine finished just before we locked.
+func (s *ScratchCache) extractSolidRARProgressive(archivePath string, info *ArchiveInfo, call *inflightExtract) error {
+	finalDir := call.dir
+	if err := os.MkdirAll(finalDir, 0o700); err != nil {
+		return fmt.Errorf("create scratch dir %s: %w", finalDir, err)
+	}
+
+	// If already completely extracted before we started, mark all pages available.
 	if _, err := os.Stat(filepath.Join(finalDir, ".ready")); err == nil {
-		return finalDir, nil
+		call.mu.Lock()
+		for i := range info.Pages {
+			call.extracted[i] = true
+		}
+		call.cond.Broadcast()
+		call.mu.Unlock()
+		return nil
 	}
 
 	nameToIndex := make(map[string]int, len(info.Pages))
@@ -131,28 +185,20 @@ func (s *ScratchCache) extractSolidRAR(archivePath string, info *ArchiveInfo, fi
 		nameToIndex[p.Name] = i
 	}
 
-	tmpDir, err := os.MkdirTemp(s.dir, ".extract-*")
-	if err != nil {
-		return "", fmt.Errorf("create temp scratch dir: %w", err)
-	}
-	cleanup := func() { _ = os.RemoveAll(tmpDir) }
-
 	rc, err := rardecode.OpenReader(archivePath)
 	if err != nil {
-		cleanup()
-		return "", fmt.Errorf("open solid rar %s: %w", archivePath, err)
+		return fmt.Errorf("open solid rar %s: %w", archivePath, err)
 	}
 	defer rc.Close()
 
-	extracted := 0
+	extractedCount := 0
 	for {
 		hdr, err := rc.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			cleanup()
-			return "", fmt.Errorf("read solid rar %s: %w", archivePath, err)
+			return fmt.Errorf("read solid rar %s: %w", archivePath, err)
 		}
 		if hdr.IsDir {
 			continue
@@ -163,41 +209,43 @@ func (s *ScratchCache) extractSolidRAR(archivePath string, info *ArchiveInfo, fi
 		}
 
 		ext := strings.ToLower(filepath.Ext(hdr.Name))
-		dstPath := filepath.Join(tmpDir, pageFileName(idx, ext))
-		out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		dstPath := filepath.Join(finalDir, pageFileName(idx, ext))
+
+		// Write each page atomically so concurrent readers never observe partial files.
+		tmpPath := dstPath + ".tmp"
+		out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
-			cleanup()
-			return "", fmt.Errorf("create scratch page %s: %w", dstPath, err)
+			return fmt.Errorf("create scratch page %s: %w", tmpPath, err)
 		}
 		_, copyErr := io.Copy(out, rc)
 		closeErr := out.Close()
 		if copyErr != nil {
-			cleanup()
-			return "", fmt.Errorf("extract page %s: %w", hdr.Name, copyErr)
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("extract page %s: %w", hdr.Name, copyErr)
 		}
 		if closeErr != nil {
-			cleanup()
-			return "", fmt.Errorf("close scratch page %s: %w", dstPath, closeErr)
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("close scratch page %s: %w", tmpPath, closeErr)
 		}
-		extracted++
+		if err := os.Rename(tmpPath, dstPath); err != nil {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("commit scratch page %s: %w", dstPath, err)
+		}
+
+		extractedCount++
+		call.mu.Lock()
+		call.extracted[idx] = true
+		call.cond.Broadcast()
+		call.mu.Unlock()
 	}
 
-	if extracted == 0 {
-		cleanup()
-		return "", errors.New("no image pages extracted from solid rar")
+	if extractedCount == 0 {
+		return errors.New("no image pages extracted from solid rar")
 	}
-
-	if err := os.WriteFile(filepath.Join(tmpDir, ".ready"), []byte("ok"), 0o600); err != nil {
-		cleanup()
-		return "", err
-	}
-
-	_ = os.RemoveAll(finalDir)
-	if err := os.Rename(tmpDir, finalDir); err != nil {
-		cleanup()
-		return "", fmt.Errorf("commit scratch dir: %w", err)
-	}
-	return finalDir, nil
+	_ = os.WriteFile(filepath.Join(finalDir, ".ready"), []byte("ok"), 0o600)
+	now := time.Now()
+	_ = os.Chtimes(finalDir, now, now)
+	return nil
 }
 
 func pageFileName(pageIdx int, ext string) string {
@@ -210,6 +258,10 @@ func pageFileName(pageIdx int, ext string) string {
 func (s *ScratchCache) evictIfNeeded(keepKey string) error {
 	s.mu.Lock()
 	maxBytes := s.maxBytes
+	activeKeys := make(map[string]bool, len(s.inflight))
+	for k := range s.inflight {
+		activeKeys[k] = true
+	}
 	s.mu.Unlock()
 
 	entries, err := os.ReadDir(s.dir)
@@ -249,7 +301,6 @@ func (s *ScratchCache) evictIfNeeded(keepKey string) error {
 		return nil
 	}
 
-	// Evict least-recently-used first, never deleting keepKey if possible.
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].modTime.Before(items[j].modTime)
 	})
@@ -258,7 +309,7 @@ func (s *ScratchCache) evictIfNeeded(keepKey string) error {
 		if total <= maxBytes {
 			break
 		}
-		if it.name == keepKey {
+		if it.name == keepKey || activeKeys[it.name] {
 			continue
 		}
 		if err := os.RemoveAll(it.path); err == nil {
@@ -289,14 +340,21 @@ func (s *ScratchCache) Stats() ScratchStats {
 	return stats
 }
 
-// Purge deletes all cached solid-CBR extractions.
+// Purge deletes all non-active cached solid-CBR extractions.
 func (s *ScratchCache) Purge() error {
+	s.mu.Lock()
+	activeKeys := make(map[string]bool, len(s.inflight))
+	for k := range s.inflight {
+		activeKeys[k] = true
+	}
+	s.mu.Unlock()
+
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".extract-") {
+		if activeKeys[e.Name()] {
 			continue
 		}
 		_ = os.RemoveAll(filepath.Join(s.dir, e.Name()))

@@ -54,6 +54,14 @@ func main() {
 		if err := runSetPassword(os.Args[2:]); err != nil {
 			log.Fatal(err)
 		}
+	case "inspect":
+		if err := runInspect(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+	case "convert-solid":
+		if err := runConvertSolid(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
 	case "version", "-v", "--version":
 		fmt.Printf("comic-opds %s\n", version)
 	case "help", "-h", "--help":
@@ -75,9 +83,11 @@ func printUsage() {
 	fmt.Fprintf(os.Stderr, `comic-opds %s — lightweight filesystem-first OPDS-PSE server for comics
 
 Usage:
-  comic-opds serve [-config /etc/comic-opds/config.toml]
+  comic-opds serve [-config /etc/comic-opds/config.toml] [-verbose]
   comic-opds init [-config /etc/comic-opds/config.toml] [-force]
   comic-opds set-password -role admin|opds [-user name] [-config /etc/comic-opds/config.toml]
+  comic-opds inspect [-only-solid] <file-or-dir>
+  comic-opds convert-solid [-dry-run] [-delete-original] [-all-cbr] [-overwrite] <file-or-dir>
   comic-opds version
 `, version)
 }
@@ -192,6 +202,7 @@ func promptPassword(role string) (string, error) {
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	cfgPath := fs.String("config", defaultConfigPath, "path to config.toml")
+	verbose := fs.Bool("verbose", false, "log every HTTP request to stderr")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -251,21 +262,28 @@ func runServe(args []string) error {
 		log.Printf("WARNING: OPDS auth is enabled without a reader password; run: comic-opds set-password -role opds -config %s", *cfgPath)
 	}
 
+	wrapLog := func(tag string, h http.Handler) http.Handler {
+		if *verbose {
+			return logMiddleware(tag, h)
+		}
+		return h
+	}
+
 	var servers []*http.Server
 	if cfg.OPDS.Listen == cfg.Admin.Listen {
 		mux := http.NewServeMux()
 		opdsHandler.Routes(mux, true)
 		adminHandler.Routes(mux, false)
-		servers = append(servers, newHTTPServer(cfg.OPDS.Listen, logMiddleware("http", mux)))
+		servers = append(servers, newHTTPServer(cfg.OPDS.Listen, wrapLog("http", mux)))
 		log.Printf("Listening (OPDS + Admin) on %s", cfg.OPDS.Listen)
 	} else {
 		opdsMux := http.NewServeMux()
 		opdsHandler.Routes(opdsMux, true)
-		servers = append(servers, newHTTPServer(cfg.OPDS.Listen, logMiddleware("opds", opdsMux)))
+		servers = append(servers, newHTTPServer(cfg.OPDS.Listen, wrapLog("opds", opdsMux)))
 
 		adminMux := http.NewServeMux()
 		adminHandler.Routes(adminMux, true)
-		servers = append(servers, newHTTPServer(cfg.Admin.Listen, logMiddleware("admin", adminMux)))
+		servers = append(servers, newHTTPServer(cfg.Admin.Listen, wrapLog("admin", adminMux)))
 
 		log.Printf("OPDS listening on %s", cfg.OPDS.Listen)
 		log.Printf("Admin UI listening on %s", cfg.Admin.Listen)
@@ -343,4 +361,140 @@ func logMiddleware(tag string, next http.Handler) http.Handler {
 		next.ServeHTTP(rec, r)
 		log.Printf("%s %d %s %s (%s) from=%s", tag, rec.status, r.Method, r.URL.RequestURI(), time.Since(start).Round(time.Millisecond), r.RemoteAddr)
 	})
+}
+
+func collectComicFiles(target string) ([]string, error) {
+	st, err := os.Stat(target)
+	if err != nil {
+		return nil, err
+	}
+	if !st.IsDir() {
+		return []string{target}, nil
+	}
+	var files []string
+	err = filepath.WalkDir(target, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") && p != target {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") {
+			return nil
+		}
+		if archive.IsComicExtension(d.Name()) {
+			files = append(files, p)
+		}
+		return nil
+	})
+	return files, err
+}
+
+func runInspect(args []string) error {
+	fs := flag.NewFlagSet("inspect", flag.ExitOnError)
+	onlySolid := fs.Bool("only-solid", false, "only print solid RAR archives")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return errors.New("usage: comic-opds inspect [-only-solid] <file-or-dir>")
+	}
+
+	files, err := collectComicFiles(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+
+	var totalZip, totalRar, totalSolid, totalErr int
+	for _, f := range files {
+		info, err := archive.Inspect(f)
+		if err != nil {
+			totalErr++
+			if !*onlySolid {
+				fmt.Printf("[ERROR] %s (%v)\n", f, err)
+			}
+			continue
+		}
+		sizeMB := float64(info.FileSize) / (1024 * 1024)
+		switch {
+		case info.Format == archive.FormatZIP:
+			totalZip++
+			if !*onlySolid {
+				fmt.Printf("[ZIP]   %4d pgs  %6.1f MB  %s\n", len(info.Pages), sizeMB, f)
+			}
+		case info.Solid:
+			totalSolid++
+			fmt.Printf("[SOLID] %4d pgs  %6.1f MB  %s\n", len(info.Pages), sizeMB, f)
+		default:
+			totalRar++
+			if !*onlySolid {
+				fmt.Printf("[RAR]   %4d pgs  %6.1f MB  %s\n", len(info.Pages), sizeMB, f)
+			}
+		}
+	}
+
+	fmt.Printf("\nResumen: %d archivos (%d ZIP/CBZ, %d RAR no-sólido, %d RAR SÓLIDO, %d errores)\n",
+		len(files), totalZip, totalRar, totalSolid, totalErr)
+	return nil
+}
+
+func runConvertSolid(args []string) error {
+	fs := flag.NewFlagSet("convert-solid", flag.ExitOnError)
+	dryRun := fs.Bool("dry-run", false, "preview conversions without modifying files")
+	deleteOrig := fs.Bool("delete-original", false, "delete original .cbr after verifying the new .cbz")
+	allCBR := fs.Bool("all-cbr", false, "convert all RAR archives, not just solid ones")
+	overwrite := fs.Bool("overwrite", false, "overwrite existing .cbz files")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return errors.New("usage: comic-opds convert-solid [-dry-run] [-delete-original] [-all-cbr] <file-or-dir>")
+	}
+
+	files, err := collectComicFiles(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+
+	opts := archive.ConvertOptions{
+		DryRun:          *dryRun,
+		DeleteOriginal:  *deleteOrig,
+		IncludeNonSolid: *allCBR,
+		Overwrite:       *overwrite,
+	}
+
+	var converted, skipped, failed int
+	for _, f := range files {
+		start := time.Now()
+		res, err := archive.ConvertToCBZ(f, opts)
+		if err != nil {
+			failed++
+			fmt.Printf("[ERROR] %s: %v\n", f, err)
+			continue
+		}
+		if res.Skipped {
+			skipped++
+			continue
+		}
+		converted++
+		if *dryRun {
+			fmt.Printf("[DRY-RUN] %s -> %s (%d pgs, solid=%v)\n", res.SourcePath, res.DestPath, res.Pages, res.Solid)
+		} else {
+			deletedNote := ""
+			if *deleteOrig {
+				deletedNote = ", original borrado"
+			}
+			fmt.Printf("[OK] %s -> %s (%d pgs, %s%s)\n",
+				res.SourcePath, res.DestPath, res.Pages, time.Since(start).Round(time.Millisecond), deletedNote)
+		}
+	}
+
+	fmt.Printf("\nResumen: %d convertidos, %d omitidos, %d errores\n", converted, skipped, failed)
+	if failed > 0 {
+		return fmt.Errorf("%d conversions failed", failed)
+	}
+	return nil
 }

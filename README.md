@@ -102,6 +102,26 @@ cd ~/comic-opds
 git pull && make build && sudo ./deploy/install-systemd.sh --skip-passwords
 ```
 
+## Herramientas CLI para detectar y convertir `.cbr` sólidos a `.cbz`
+
+Los archivos `.cbr` **sólidos** penalizan el acceso aleatorio en cómics largos. El propio binario `comic-opds` incluye utilidades en Go puro (sin instalar `unrar` ni `zip`) para detectarlos y convertirlos a `.cbz` en modo `STORE` (acceso directo instantáneo):
+
+```bash
+# 1. Ver qué archivos son CBR sólidos en una carpeta (o un archivo concreto)
+comic-opds inspect -only-solid /ruta/a/tus/comics
+
+# 2. Simular la conversión sin tocar nada en disco
+comic-opds convert-solid -dry-run /ruta/a/tus/comics
+
+# 3. Convertir solo los CBR sólidos a CBZ (conservando el .cbr original hasta verificar)
+comic-opds convert-solid /ruta/a/tus/comics
+
+# 4. Convertir y borrar el .cbr original automáticamente tras verificar el nº de páginas
+comic-opds convert-solid -delete-original /ruta/a/tus/comics
+```
+
+*(También puedes pasar `-all-cbr` para convertir todos los `.cbr`, no solo los sólidos, y `-verbose` en `comic-opds serve` si quieres activar logs de cada petición HTTP para depuración.)*
+
 Si prefieres hacerlo paso a paso de forma manual:
 
 1. **Crear usuario dedicado y directorios:**

@@ -366,8 +366,11 @@ func (h *Handler) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rc, mimeType, size, err := h.engine.OpenPage(rp.FullPath, info, pageIdx)
+	rc, mimeType, size, err := h.engine.OpenPage(r.Context(), rp.FullPath, info, pageIdx)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		log.Printf("opds: stream page %d failed for %s: %v", pageIdx, rp.FullPath, err)
 		http.Error(w, "Failed to read comic page", http.StatusInternalServerError)
 		return

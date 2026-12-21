@@ -4,12 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"container/list"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -220,23 +222,33 @@ func (h *openHandle) closeUnlocked() {
 
 // Engine coordinates high-speed page streaming across CBZ, non-solid CBR, and solid CBR.
 type Engine struct {
-	mu         sync.Mutex
-	maxOpen    int
-	lru        *list.List
-	handles    map[string]*list.Element
-	scratch    *ScratchCache
+	mu      sync.Mutex
+	maxOpen int
+	lru     *list.List
+	handles map[string]*list.Element
+	scratch *ScratchCache
+	rarSem  chan struct{}
 }
 
-// NewEngine creates an archive streaming engine with an open-handle LRU and solid-CBR scratch cache.
+// NewEngine creates an archive streaming engine with an open-handle LRU,
+// bounded RAR decompression concurrency, and a progressive solid-CBR scratch cache.
 func NewEngine(scratch *ScratchCache, maxOpen int) *Engine {
 	if maxOpen <= 0 {
 		maxOpen = 8
+	}
+	rarConcurrency := runtime.NumCPU()
+	if rarConcurrency < 2 {
+		rarConcurrency = 2
+	}
+	if rarConcurrency > 4 {
+		rarConcurrency = 4
 	}
 	return &Engine{
 		maxOpen: maxOpen,
 		lru:     list.New(),
 		handles: make(map[string]*list.Element, maxOpen),
 		scratch: scratch,
+		rarSem:  make(chan struct{}, rarConcurrency),
 	}
 }
 
@@ -266,10 +278,13 @@ func (e *Engine) Close() {
 	clear(e.handles)
 }
 
-// OpenPage opens a stream for a specific 0-based page index, returning its reader, MIME type, and size (<=0 if unknown).
-func (e *Engine) OpenPage(filePath string, info *ArchiveInfo, pageIdx int) (io.ReadCloser, string, int64, error) {
+// OpenPage opens a stream for a specific 0-based page index, respecting ctx cancellation.
+func (e *Engine) OpenPage(ctx context.Context, filePath string, info *ArchiveInfo, pageIdx int) (io.ReadCloser, string, int64, error) {
 	if pageIdx < 0 || pageIdx >= len(info.Pages) {
 		return nil, "", 0, fmt.Errorf("page %d out of range [0,%d)", pageIdx, len(info.Pages))
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", 0, err
 	}
 	page := info.Pages[pageIdx]
 
@@ -278,9 +293,9 @@ func (e *Engine) OpenPage(filePath string, info *ArchiveInfo, pageIdx int) (io.R
 		return e.openZIPPage(filePath, info, page)
 	case FormatRAR:
 		if !info.Solid {
-			return e.openNonSolidRARPage(filePath, info, page)
+			return e.openNonSolidRARPage(ctx, filePath, info, page)
 		}
-		return e.openSolidRARPage(filePath, info, pageIdx, page)
+		return e.openSolidRARPage(ctx, filePath, info, pageIdx, page)
 	default:
 		return nil, "", 0, fmt.Errorf("unsupported format %q", info.Format)
 	}
@@ -303,7 +318,6 @@ func (e *Engine) acquireHandle(filePath string, info *ArchiveInfo) (*openHandle,
 	}
 	e.mu.Unlock()
 
-	// Build handle outside lock so disk I/O doesn't stall other readers.
 	h := &openHandle{
 		key:    key,
 		format: info.Format,
@@ -339,7 +353,6 @@ func (e *Engine) acquireHandle(filePath string, info *ArchiveInfo) (*openHandle,
 
 	e.mu.Lock()
 	if el, ok := e.handles[key]; ok {
-		// Another goroutine raced and inserted it first; close ours and reuse theirs.
 		h.closeUnlocked()
 		e.lru.MoveToFront(el)
 		existing := el.Value.(*openHandle)
@@ -413,32 +426,45 @@ func (e *Engine) openZIPPage(filePath string, info *ArchiveInfo, page PageEntry)
 	}, page.MimeType, int64(zf.UncompressedSize64), nil
 }
 
-func (e *Engine) openNonSolidRARPage(filePath string, info *ArchiveInfo, page PageEntry) (io.ReadCloser, string, int64, error) {
+func (e *Engine) openNonSolidRARPage(ctx context.Context, filePath string, info *ArchiveInfo, page PageEntry) (io.ReadCloser, string, int64, error) {
+	// Bound concurrent RAR decompressions so fast scrubbing in Panels cannot spike CPU/RAM on Raspberry Pi.
+	select {
+	case e.rarSem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, "", 0, ctx.Err()
+	}
+
 	h, err := e.acquireHandle(filePath, info)
 	if err != nil {
+		<-e.rarSem
 		return nil, "", 0, err
 	}
 	rf, ok := h.rarIndex[page.Name]
 	if !ok {
 		e.releaseHandle(h)
+		<-e.rarSem
 		return nil, "", 0, fmt.Errorf("rar entry %q not found", page.Name)
 	}
 	rc, err := rf.Open()
 	if err != nil {
 		e.releaseHandle(h)
+		<-e.rarSem
 		return nil, "", 0, err
 	}
 	return &handleReadCloser{
 		ReadCloser: rc,
-		release:    func() { e.releaseHandle(h) },
+		release: func() {
+			e.releaseHandle(h)
+			<-e.rarSem
+		},
 	}, page.MimeType, rf.UnPackedSize, nil
 }
 
-func (e *Engine) openSolidRARPage(filePath string, info *ArchiveInfo, pageIdx int, page PageEntry) (io.ReadCloser, string, int64, error) {
+func (e *Engine) openSolidRARPage(ctx context.Context, filePath string, info *ArchiveInfo, pageIdx int, page PageEntry) (io.ReadCloser, string, int64, error) {
 	ext := strings.ToLower(filepath.Ext(page.Name))
 	key := ScratchKey(filePath, info.ModTime, info.FileSize)
 
-	// Fast path: already extracted in scratch cache.
+	// Fast path: page already on disk in scratch cache.
 	if e.scratch != nil {
 		if diskPath, ok := e.scratch.PagePath(key, pageIdx, ext); ok {
 			return openDiskFile(diskPath, page.MimeType)
@@ -446,21 +472,20 @@ func (e *Engine) openSolidRARPage(filePath string, info *ArchiveInfo, pageIdx in
 	}
 
 	// Cover optimization: for page 0 (e.g. thumbnail generation while browsing a folder),
-	// stream directly to the cover without unpacking the entire solid archive to scratch.
+	// stream directly to page 0 without triggering full scratch extraction.
 	if pageIdx == 0 {
 		return streamSingleFromSolidRAR(filePath, page)
 	}
 
-	// Active reading of a solid CBR (page > 0): unpack sequentially once to scratch, then serve from disk.
+	// Progressive extraction: serve pageIdx the moment the sequential extractor passes it.
 	if e.scratch != nil {
-		dir, err := e.scratch.EnsureExtracted(filePath, info)
-		if err == nil {
-			diskPath := filepath.Join(dir, pageFileName(pageIdx, ext))
-			return openDiskFile(diskPath, page.MimeType)
+		diskPath, err := e.scratch.WaitForPage(ctx, filePath, info, pageIdx, ext)
+		if err != nil {
+			return nil, "", 0, err
 		}
+		return openDiskFile(diskPath, page.MimeType)
 	}
 
-	// Fallback if scratch is unavailable.
 	return streamSingleFromSolidRAR(filePath, page)
 }
 
