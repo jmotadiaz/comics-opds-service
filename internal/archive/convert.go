@@ -189,7 +189,8 @@ func ConvertToCBZContext(ctx context.Context, srcPath string, opts ConvertOption
 
 	origTime := time.Unix(0, info.ModTime)
 	_ = os.Chtimes(tmpName, origTime, origTime)
-	_ = os.Chmod(tmpName, 0o644)
+	// Group-writable (0664) so users in the comicopds group (e.g. dietpi) can manage generated CBZs without sudo.
+	_ = os.Chmod(tmpName, 0o664)
 
 	if st, err := os.Stat(tmpName); err == nil {
 		res.DestBytes = st.Size()
@@ -200,7 +201,7 @@ func ConvertToCBZContext(ctx context.Context, srcPath string, opts ConvertOption
 	if samePath {
 		if !opts.DeleteOriginal && opts.BackupDir != "" {
 			bkDir := filepath.Join(dir, opts.BackupDir)
-			if err := os.MkdirAll(bkDir, 0o755); err != nil {
+			if err := ensureSharedDir(bkDir); err != nil {
 				_ = os.Remove(tmpName)
 				return nil, fmt.Errorf("create backup dir %s: %w", bkDir, err)
 			}
@@ -233,7 +234,7 @@ func ConvertToCBZContext(ctx context.Context, srcPath string, opts ConvertOption
 			}
 		} else if opts.BackupDir != "" {
 			bkDir := filepath.Join(dir, opts.BackupDir)
-			if err := os.MkdirAll(bkDir, 0o755); err != nil {
+			if err := ensureSharedDir(bkDir); err != nil {
 				return res, fmt.Errorf("converted ok, but failed to create backup dir %s: %w", bkDir, err)
 			}
 			bkPath := filepath.Join(bkDir, filepath.Base(srcPath))
@@ -245,6 +246,15 @@ func ConvertToCBZContext(ctx context.Context, srcPath string, opts ConvertOption
 	}
 
 	return res, nil
+}
+
+func ensureSharedDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o775); err != nil {
+		return err
+	}
+	// Ensure group-writable + setgid even under default umask 0022.
+	_ = os.Chmod(dir, os.ModeSetgid|0o775)
+	return nil
 }
 
 func zipHasWidePages(srcPath string, maxWidth int) (bool, error) {

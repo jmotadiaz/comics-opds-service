@@ -87,14 +87,18 @@ Antes de instalarlo como servicio del sistema, puedes clonar, compilar y probarl
 
 ## Despliegue automático en Raspberry Pi 4 (`systemd` + `lighttpd`)
 
-Una vez validado en pruebas, desde el propio repo clonado (`~/comic-opds`), el script `deploy/install-systemd.sh` detecta automáticamente `dist/comic-opds`, lee todas las rutas `[[roots]]` de `/etc/comic-opds/config.toml` y **alinea automáticamente `ReadWritePaths` de `systemd` (mediante un drop-in `comics-rw.conf`) y los permisos de escritura de grupo (`g+rwX`)** para que el Optimizador de `/admin` funcione con seguridad:
+Una vez validado en pruebas, desde el propio repo clonado (`~/comic-opds`), el script `deploy/install-systemd.sh` detecta automáticamente `dist/comic-opds`, lee todas las rutas `[[roots]]` de `/etc/comic-opds/config.toml` y aplica un modelo de **mínimo privilegio**:
+- El usuario del servicio `comicopds` **no** entra en el grupo `dietpi` (queda aislado).
+- Las carpetas del catálogo pasan a grupo `comicopds` con `g+rwX`, `setgid` (`g+s`) y ACL por defecto (si `setfacl` está instalado), para que los archivos/carpetas nuevos hereden grupo y permisos automáticamente.
+- `--allow-user dietpi` añade `dietpi` al grupo `comicopds` para que puedas gestionar sin `sudo` los `.cbz` y carpetas `bk/` creados por el servicio.
+- Genera el *drop-in* `systemd` (`comics-rw.conf`) con `ReadWritePaths` alineado con `[[roots]]`.
 
 ```bash
 cd ~/comic-opds
-sudo ./deploy/install-systemd.sh --comics-group dietpi
+sudo ./deploy/install-systemd.sh --allow-user dietpi
 ```
 
-*(Cambia `--comics-group dietpi` por el grupo propietario de tu carpeta de cómics si es otro. Si añades o cambias `[[roots]]` en `/etc/comic-opds/config.toml`, vuelve a ejecutar `sudo ./deploy/install-systemd.sh --comics-group dietpi --skip-passwords` para realinear `systemd` y permisos).*
+*(Si añades o cambias `[[roots]]` en `/etc/comic-opds/config.toml`, vuelve a ejecutar `sudo ./deploy/install-systemd.sh --allow-user dietpi --skip-passwords` para realinear `systemd` y permisos).*
 
 Para futuras actualizaciones desde el repo:
 ```bash
