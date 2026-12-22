@@ -3,13 +3,12 @@ package admin
 import (
 	"bytes"
 	"embed"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"comic-opds/internal/auth"
 	"comic-opds/internal/cache"
 	"comic-opds/internal/config"
+	"comic-opds/internal/library"
 )
 
 //go:embed templates/*.html
@@ -32,6 +32,7 @@ type Handler struct {
 	meta      *cache.MetadataCache
 	thumbs    *cache.ThumbnailCache
 	scratch   *archive.ScratchCache
+	optimizer *Optimizer
 	startedAt time.Time
 
 	loginTmpl     *template.Template
@@ -62,10 +63,18 @@ func NewHandler(
 		meta:          meta,
 		thumbs:        thumbs,
 		scratch:       scratch,
+		optimizer:     NewOptimizer(),
 		startedAt:     time.Now(),
 		loginTmpl:     loginTmpl,
 		dashboardTmpl: dashboardTmpl,
 	}, nil
+}
+
+// Close cancels any running background optimization job cleanly.
+func (h *Handler) Close() {
+	if h.optimizer != nil {
+		h.optimizer.Close()
+	}
 }
 
 // Routes registers all admin endpoints on mux.
@@ -82,8 +91,9 @@ func (h *Handler) Routes(mux *http.ServeMux, mountRootRedirect bool) {
 	protect := h.requireAdmin
 	mux.Handle("GET /admin", protect(http.HandlerFunc(h.handleDashboard)))
 	mux.Handle("GET /admin/{$}", protect(http.HandlerFunc(h.handleDashboard)))
-	mux.Handle("POST /admin/roots/add", protect(http.HandlerFunc(h.handleRootAdd)))
-	mux.Handle("POST /admin/roots/delete", protect(http.HandlerFunc(h.handleRootDelete)))
+	mux.Handle("POST /admin/optimize/start", protect(http.HandlerFunc(h.handleOptimizeStart)))
+	mux.Handle("POST /admin/optimize/cancel", protect(http.HandlerFunc(h.handleOptimizeCancel)))
+	mux.Handle("GET /admin/optimize/status", protect(http.HandlerFunc(h.handleOptimizeStatus)))
 	mux.Handle("POST /admin/opds", protect(http.HandlerFunc(h.handleOPDSUpdate)))
 	mux.Handle("POST /admin/cache/config", protect(http.HandlerFunc(h.handleCacheConfig)))
 	mux.Handle("POST /admin/cache/purge", protect(http.HandlerFunc(h.handleCachePurge)))
@@ -145,10 +155,11 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 type rootView struct {
-	Name   string
-	Path   string
-	OK     bool
-	Status string
+	Name     string
+	Path     string
+	OK       bool
+	Writable bool
+	Status   string
 }
 
 func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -168,6 +179,9 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		default:
 			rv.OK = true
 			rv.Status = "OK"
+			if CheckWritableDir(rt.Path) == nil {
+				rv.Writable = true
+			}
 		}
 		roots = append(roots, rv)
 	}
@@ -175,6 +189,7 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	thumbStats := h.thumbs.Stats()
 	scratchStats := h.scratch.Stats()
 	metaStats := h.meta.Stats()
+	optStatus := h.optimizer.Status()
 
 	data := map[string]any{
 		"PageTitle":       "Panel",
@@ -183,6 +198,7 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"AdminUser":       cfg.Admin.Username,
 		"HasOPDSPassword": cfg.OPDS.PasswordHash != "",
 		"Roots":           roots,
+		"OptStatus":       optStatus,
 		"MemAllocMB":      fmt.Sprintf("%.1f", float64(ms.Alloc)/(1024*1024)),
 		"MemSysMB":        fmt.Sprintf("%.1f", float64(ms.Sys)/(1024*1024)),
 		"Uptime":          time.Since(h.startedAt).Round(time.Second).String(),
@@ -199,66 +215,82 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	h.renderTemplate(w, http.StatusOK, h.dashboardTmpl, data)
 }
 
-func (h *Handler) handleRootAdd(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleOptimizeStart(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		redirectFlash(w, r, "", "Formulario inválido")
 		return
 	}
-	name := strings.TrimSpace(r.FormValue("name"))
-	rawPath := strings.TrimSpace(r.FormValue("path"))
-	if name == "" || rawPath == "" {
-		redirectFlash(w, r, "", "Nombre y ruta son obligatorios")
+	rootName := strings.TrimSpace(r.FormValue("root"))
+	subPath := strings.TrimSpace(r.FormValue("subpath"))
+	subPath = strings.TrimPrefix(subPath, "/")
+	maxWidth, _ := strconv.Atoi(r.FormValue("max_width"))
+	quality, _ := strconv.Atoi(r.FormValue("quality"))
+	backupDir := strings.TrimSpace(r.FormValue("backup_dir"))
+	dryRun := r.FormValue("dry_run") == "on"
+	deleteOrig := r.FormValue("delete_original") == "on"
+
+	if maxWidth < 0 || maxWidth > 4000 {
+		redirectFlash(w, r, "", "Ancho máximo fuera de rango (0–4000)")
 		return
 	}
-	cleanPath := filepath.Clean(rawPath)
-	if !filepath.IsAbs(cleanPath) {
-		redirectFlash(w, r, "", "La ruta debe ser absoluta")
-		return
+	if quality < 40 || quality > 95 {
+		quality = 82
 	}
-	st, err := os.Stat(cleanPath)
-	if err != nil || !st.IsDir() {
-		redirectFlash(w, r, "", "La ruta no existe o no es un directorio accesible")
+	if strings.ContainsAny(backupDir, "/\\") || backupDir == ".." {
+		redirectFlash(w, r, "", "Nombre de carpeta de respaldo inválido")
 		return
 	}
 
-	err = h.cfgMgr.Update(func(c *config.Config) error {
-		c.Roots = append(c.Roots, config.Root{Name: name, Path: cleanPath})
-		return nil
+	cfg := h.cfgMgr.Get()
+	// Validate target strictly inside configured catalog roots (blocks path traversal).
+	id := library.EncodeID(rootName, subPath)
+	if strings.Contains(subPath, "..") {
+		redirectFlash(w, r, "", "Subruta inválida")
+		return
+	}
+	rp, err := library.Resolve(cfg.Roots, id)
+	if err != nil {
+		redirectFlash(w, r, "", "Ruta no encontrada dentro del catálogo: "+err.Error())
+		return
+	}
+
+	display := rootName
+	if rp.RelPath != "" {
+		display = rootName + "/" + rp.RelPath
+	}
+
+	err = h.optimizer.Start(OptimizeRequest{
+		TargetPath:     rp.FullPath,
+		DisplayTarget:  display,
+		MaxWidth:       maxWidth,
+		Quality:        quality,
+		BackupDir:      backupDir,
+		DryRun:         dryRun,
+		DeleteOriginal: deleteOrig,
 	})
 	if err != nil {
 		redirectFlash(w, r, "", err.Error())
 		return
 	}
-	redirectFlash(w, r, "Carpeta añadida: "+name, "")
+	if dryRun {
+		redirectFlash(w, r, "Simulación iniciada sobre "+display, "")
+	} else {
+		redirectFlash(w, r, "Optimización iniciada (1 worker) sobre "+display, "")
+	}
 }
 
-func (h *Handler) handleRootDelete(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		redirectFlash(w, r, "", "Formulario inválido")
+func (h *Handler) handleOptimizeCancel(w http.ResponseWriter, r *http.Request) {
+	if h.optimizer.Cancel() {
+		redirectFlash(w, r, "Cancelación solicitada", "")
 		return
 	}
-	name := strings.TrimSpace(r.FormValue("name"))
-	err := h.cfgMgr.Update(func(c *config.Config) error {
-		out := make([]config.Root, 0, len(c.Roots))
-		found := false
-		for _, rt := range c.Roots {
-			if rt.Name == name {
-				found = true
-				continue
-			}
-			out = append(out, rt)
-		}
-		if !found {
-			return errors.New("carpeta no encontrada")
-		}
-		c.Roots = out
-		return nil
-	})
-	if err != nil {
-		redirectFlash(w, r, "", err.Error())
-		return
-	}
-	redirectFlash(w, r, "Carpeta eliminada: "+name, "")
+	redirectFlash(w, r, "", "No hay ninguna optimización en curso")
+}
+
+func (h *Handler) handleOptimizeStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(h.optimizer.Status())
 }
 
 func (h *Handler) handleOPDSUpdate(w http.ResponseWriter, r *http.Request) {

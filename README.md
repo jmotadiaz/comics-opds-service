@@ -87,14 +87,14 @@ Antes de instalarlo como servicio del sistema, puedes clonar, compilar y probarl
 
 ## Despliegue automático en Raspberry Pi 4 (`systemd` + `lighttpd`)
 
-Una vez validado en pruebas, desde el propio repo clonado (`~/comic-opds`), el script `deploy/install-systemd.sh` detecta automáticamente `dist/comic-opds` y configura todo (`comicopds` user, permisos, `/etc/comic-opds/config.toml`, contraseñas y unidad `systemd`):
+Una vez validado en pruebas, desde el propio repo clonado (`~/comic-opds`), el script `deploy/install-systemd.sh` detecta automáticamente `dist/comic-opds`, lee todas las rutas `[[roots]]` de `/etc/comic-opds/config.toml` y **alinea automáticamente `ReadWritePaths` de `systemd` (mediante un drop-in `comics-rw.conf`) y los permisos de escritura de grupo (`g+rwX`)** para que el Optimizador de `/admin` funcione con seguridad:
 
 ```bash
 cd ~/comic-opds
 sudo ./deploy/install-systemd.sh --comics-group dietpi
 ```
 
-*(Cambia `--comics-group dietpi` por el grupo propietario de tu carpeta de cómics si es otro; si tus cómics tienen lectura para otros `o+rX`, puedes omitir `--comics-group`).*
+*(Cambia `--comics-group dietpi` por el grupo propietario de tu carpeta de cómics si es otro. Si añades o cambias `[[roots]]` en `/etc/comic-opds/config.toml`, vuelve a ejecutar `sudo ./deploy/install-systemd.sh --comics-group dietpi --skip-passwords` para realinear `systemd` y permisos).*
 
 Para futuras actualizaciones desde el repo:
 ```bash

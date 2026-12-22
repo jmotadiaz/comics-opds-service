@@ -44,10 +44,16 @@
     .row { display: flex; gap: .75rem; flex-wrap: wrap; align-items: end; }
     .field { display: flex; flex-direction: column; gap: .25rem; flex: 1; min-width: 170px; }
     label { font-size: .84rem; color: var(--muted); }
-    input[type="text"], input[type="password"], input[type="number"] {
+    input[type="text"], input[type="password"], input[type="number"], select {
       width: 100%; padding: .5rem .65rem; border-radius: 6px;
       border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: .92rem;
     }
+    pre.log {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+      padding: .75rem; font-size: .82rem; max-height: 220px; overflow: auto;
+      white-space: pre-wrap; margin: .75rem 0 0;
+    }
+    .badge.warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
     .check { display: flex; align-items: center; gap: .45rem; font-size: .92rem; margin: .5rem 0; color: var(--text); }
     button {
       padding: .52rem .9rem; border-radius: 6px; border: 1px solid transparent;

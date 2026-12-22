@@ -66,6 +66,10 @@ func main() {
 		if err := runConvertSolid(os.Args[2:], true); err != nil {
 			log.Fatal(err)
 		}
+	case "print-roots":
+		if err := runPrintRoots(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
 	case "version", "-v", "--version":
 		fmt.Printf("comic-opds %s\n", version)
 	case "help", "-h", "--help":
@@ -259,6 +263,7 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer adminHandler.Close()
 
 	if cfg.Admin.PasswordHash == "" {
 		log.Printf("WARNING: admin password is not set; /admin is disabled until you run: comic-opds set-password -role admin -config %s", *cfgPath)
@@ -546,6 +551,22 @@ func runConvertSolid(args []string, optimizeMode bool) error {
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d conversions failed", failed)
+	}
+	return nil
+}
+
+func runPrintRoots(args []string) error {
+	fs := flag.NewFlagSet("print-roots", flag.ExitOnError)
+	cfgPath := fs.String("config", defaultConfigPath, "path to config.toml")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	for _, rt := range cfg.Roots {
+		fmt.Println(rt.Path)
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,7 +17,7 @@ import (
 	"comic-opds/internal/config"
 )
 
-func TestAdminDisabledWithoutPasswordAndLoginFlow(t *testing.T) {
+func TestAdminDisabledWithoutPasswordAndOptimizeFlow(t *testing.T) {
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "config.toml")
 	comicsDir := filepath.Join(tmp, "comics")
@@ -26,6 +27,7 @@ func TestAdminDisabledWithoutPasswordAndLoginFlow(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Cache.Dir = filepath.Join(tmp, "cache")
+	cfg.Roots = []config.Root{{Name: "Marvel", Path: comicsDir}}
 	mgr := config.NewManager(cfgPath, cfg)
 
 	scratch, err := archive.NewScratchCache(filepath.Join(cfg.Cache.Dir, "scratch"), 64*1024*1024)
@@ -47,6 +49,8 @@ func TestAdminDisabledWithoutPasswordAndLoginFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer h.Close()
+
 	mux := http.NewServeMux()
 	h.Routes(mux, true)
 
@@ -69,7 +73,6 @@ func TestAdminDisabledWithoutPasswordAndLoginFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify config file has strict 0600 permissions.
 	st, err := os.Stat(cfgPath)
 	if err != nil {
 		t.Fatal(err)
@@ -92,28 +95,59 @@ func TestAdminDisabledWithoutPasswordAndLoginFlow(t *testing.T) {
 		t.Fatalf("expected session cookie after login")
 	}
 
-	// 4. Add a comic root using session cookie.
-	addForm := url.Values{"name": {"Marvel"}, "path": {comicsDir}}
-	req = httptest.NewRequest(http.MethodPost, "/admin/roots/add", strings.NewReader(addForm.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.AddCookie(cookies[0])
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("expected 303 after root add, got %d", rec.Code)
-	}
-
-	gotCfg := mgr.Get()
-	if len(gotCfg.Roots) != 1 || gotCfg.Roots[0].Name != "Marvel" {
-		t.Fatalf("root not persisted: %+v", gotCfg.Roots)
-	}
-
-	// 5. Render dashboard with session cookie.
+	// 4. Render dashboard with session cookie and verify aligned root + RW badge.
 	req = httptest.NewRequest(http.MethodGet, "/admin", nil)
 	req.AddCookie(cookies[0])
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Marvel") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Marvel") || !strings.Contains(rec.Body.String(), "Lectura / Escritura") {
 		t.Fatalf("dashboard failed: status=%d", rec.Code)
+	}
+
+	// 5. Reject path traversal in optimizer subpath.
+	badForm := url.Values{"root": {"Marvel"}, "subpath": {"../etc"}, "max_width": {"2000"}, "quality": {"82"}}
+	req = httptest.NewRequest(http.MethodPost, "/admin/optimize/start", strings.NewReader(badForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookies[0])
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Header().Get("Location"), "err=") {
+		t.Fatalf("expected error flash on traversal subpath, got %q", rec.Header().Get("Location"))
+	}
+
+	// 6. Start a dry-run optimize job on Marvel and poll until done.
+	optForm := url.Values{
+		"root":       {"Marvel"},
+		"max_width":  {"2000"},
+		"quality":    {"82"},
+		"backup_dir": {"bk"},
+		"dry_run":    {"on"},
+	}
+	req = httptest.NewRequest(http.MethodPost, "/admin/optimize/start", strings.NewReader(optForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookies[0])
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "ok=") {
+		t.Fatalf("optimize start failed: status=%d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	var status OptimizeStatus
+	for time.Now().Before(deadline) {
+		req = httptest.NewRequest(http.MethodGet, "/admin/optimize/status", nil)
+		req.AddCookie(cookies[0])
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+			t.Fatalf("decode status: %v", err)
+		}
+		if status.State == "done" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if status.State != "done" {
+		t.Fatalf("expected optimizer state=done, got %+v", status)
 	}
 }

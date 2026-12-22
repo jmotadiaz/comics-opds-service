@@ -11,10 +11,10 @@ ExecStart=/usr/local/bin/comic-opds serve -config /etc/comic-opds/config.toml
 Restart=on-failure
 RestartSec=3
 
-# Keep GC memory footprint tight on Raspberry Pi 4
-Environment=GOMEMLIMIT=128MiB
+# Keep GC memory footprint tight on Raspberry Pi 4 (256MiB allows 1-worker 25MP optimization)
+Environment=GOMEMLIMIT=256MiB
 
-# Security hardening: comics stay strictly read-only; only config + cache are writable
+# Security hardening: only config, cache, and configured catalog roots (via drop-in) are writable
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

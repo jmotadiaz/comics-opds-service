@@ -3,6 +3,7 @@ package archive
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -31,9 +32,10 @@ type ConvertOptions struct {
 	IncludeNonSolid bool   // Convert non-solid RAR archives too
 	IncludeZIP      bool   // Also optimize existing CBZ/ZIP archives (useful with MaxWidth > 0)
 	Overwrite       bool   // Overwrite destination .cbz if it already exists (different from source)
-	MaxWidth        int    // If > 0, downscale pages wider than MaxWidth px to JPEG (pass-through smaller pages)
-	Quality         int    // JPEG quality when downscaling (default 82)
-	Workers         int    // Concurrent resize workers (default min(NumCPU, 4) when MaxWidth > 0)
+	MaxWidth        int                   // If > 0, downscale pages wider than MaxWidth px to JPEG (pass-through smaller pages)
+	Quality         int                   // JPEG quality when downscaling (default 82)
+	Workers         int                   // Concurrent resize workers (default 1)
+	OnPage          func(done, total int) // Optional progress callback invoked after each page
 }
 
 // ConvertResult summarizes the outcome for a single archive.
@@ -69,6 +71,15 @@ type processedPage struct {
 // ConvertToCBZ converts a RAR (or optimizes a CBZ when IncludeZIP + MaxWidth > 0) into a
 // STORE-mode CBZ for instant O(1) random-access streaming and low iPad cache footprint.
 func ConvertToCBZ(srcPath string, opts ConvertOptions) (*ConvertResult, error) {
+	return ConvertToCBZContext(context.Background(), srcPath, opts)
+}
+
+// ConvertToCBZContext is the context-aware version of ConvertToCBZ supporting cancellation
+// between pages (cleaning up temporary files cleanly on cancel).
+func ConvertToCBZContext(ctx context.Context, srcPath string, opts ConvertOptions) (*ConvertResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	info, err := Inspect(srcPath)
 	if err != nil {
 		return nil, err
@@ -151,7 +162,7 @@ func ConvertToCBZ(srcPath string, opts ConvertOptions) (*ConvertResult, error) {
 	}
 
 	zw := zip.NewWriter(tmpFile)
-	writtenPages, resizedPages, err := writeConvertedPages(srcPath, info, zw, opts)
+	writtenPages, resizedPages, err := writeConvertedPages(ctx, srcPath, info, zw, opts)
 	if err != nil {
 		cleanup()
 		return nil, err
@@ -263,10 +274,10 @@ func zipHasWidePages(srcPath string, maxWidth int) (bool, error) {
 	return false, nil
 }
 
-func writeConvertedPages(srcPath string, info *ArchiveInfo, zw *zip.Writer, opts ConvertOptions) (written int, resized int, err error) {
+func writeConvertedPages(ctx context.Context, srcPath string, info *ArchiveInfo, zw *zip.Writer, opts ConvertOptions) (written int, resized int, err error) {
 	// Fast streaming path when no resizing is requested (zero full-page buffering).
 	if opts.MaxWidth <= 0 {
-		return copyPagesDirect(srcPath, info, zw)
+		return copyPagesDirect(ctx, srcPath, info, zw, opts.OnPage)
 	}
 
 	workers := opts.Workers
@@ -276,7 +287,7 @@ func writeConvertedPages(srcPath string, info *ArchiveInfo, zw *zip.Writer, opts
 
 	// Sequential 1-page-at-a-time path: absolute minimum RAM & max 1 CPU core (ideal for Raspberry Pi).
 	if workers == 1 {
-		return writeConvertedPagesSequential(srcPath, info, zw, opts)
+		return writeConvertedPagesSequential(ctx, srcPath, info, zw, opts)
 	}
 
 	jobs := make(chan rawPageJob, workers)
@@ -354,8 +365,12 @@ func writeConvertedPages(srcPath string, info *ArchiveInfo, zw *zip.Writer, opts
 	return written, resized, nil
 }
 
-func writeConvertedPagesSequential(srcPath string, info *ArchiveInfo, zw *zip.Writer, opts ConvertOptions) (written int, resized int, err error) {
+func writeConvertedPagesSequential(ctx context.Context, srcPath string, info *ArchiveInfo, zw *zip.Writer, opts ConvertOptions) (written int, resized int, err error) {
+	totalPages := len(info.Pages)
 	writeOne := func(name string, modified time.Time, data []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		outName, outData, didResize, procErr := processPageImage(name, data, opts.MaxWidth, opts.Quality)
 		if procErr != nil {
 			return procErr
@@ -376,6 +391,9 @@ func writeConvertedPagesSequential(srcPath string, info *ArchiveInfo, zw *zip.Wr
 		if didResize {
 			resized++
 		}
+		if opts.OnPage != nil {
+			opts.OnPage(written, totalPages)
+		}
 		return nil
 	}
 
@@ -390,6 +408,9 @@ func writeConvertedPagesSequential(srcPath string, info *ArchiveInfo, zw *zip.Wr
 		defer rc.Close()
 
 		for {
+			if err := ctx.Err(); err != nil {
+				return written, resized, err
+			}
 			hdr, err := rc.Next()
 			if errors.Is(err, io.EOF) {
 				return written, resized, nil
@@ -424,6 +445,9 @@ func writeConvertedPagesSequential(srcPath string, info *ArchiveInfo, zw *zip.Wr
 		defer zr.Close()
 
 		for _, f := range zr.File {
+			if err := ctx.Err(); err != nil {
+				return written, resized, err
+			}
 			if f.FileInfo().IsDir() {
 				continue
 			}
@@ -566,15 +590,19 @@ func processPageImage(name string, data []byte, maxWidth, quality int) (string, 
 	return outName, buf.Bytes(), true, nil
 }
 
-func copyPagesDirect(srcPath string, info *ArchiveInfo, zw *zip.Writer) (int, int, error) {
+func copyPagesDirect(ctx context.Context, srcPath string, info *ArchiveInfo, zw *zip.Writer, onPage func(int, int)) (int, int, error) {
 	rc, err := rardecode.OpenReader(srcPath)
 	if err != nil {
 		return 0, 0, fmt.Errorf("open rar %s: %w", srcPath, err)
 	}
 	defer rc.Close()
 
+	totalPages := len(info.Pages)
 	written := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return written, 0, err
+		}
 		hdr, err := rc.Next()
 		if errors.Is(err, io.EOF) {
 			break
@@ -605,6 +633,9 @@ func copyPagesDirect(srcPath string, info *ArchiveInfo, zw *zip.Writer) (int, in
 			return written, 0, fmt.Errorf("copy page %s: %w", hdr.Name, err)
 		}
 		written++
+		if onPage != nil {
+			onPage(written, totalPages)
+		}
 	}
 	return written, 0, nil
 }

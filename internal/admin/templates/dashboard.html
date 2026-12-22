@@ -45,43 +45,92 @@
 </section>
 
 <section class="card">
-  <h2>Carpetas raíz de cómics</h2>
+  <h2>Carpetas del catálogo (alineadas con systemd)</h2>
   {{if .Roots}}
     <table>
-      <thead><tr><th>Nombre</th><th>Ruta en disco</th><th>Estado</th><th></th></tr></thead>
+      <thead><tr><th>Nombre</th><th>Ruta en disco</th><th>Permisos</th></tr></thead>
       <tbody>
         {{range .Roots}}
         <tr>
           <td><strong>{{.Name}}</strong></td>
           <td><code>{{.Path}}</code></td>
           <td>
-            {{if .OK}}<span class="badge ok">OK</span>{{else}}<span class="badge err">{{.Status}}</span>{{end}}
-          </td>
-          <td style="text-align: right;">
-            <form method="POST" action="/admin/roots/delete" style="display:inline;">
-              <input type="hidden" name="name" value="{{.Name}}">
-              <button type="submit" class="sec">Eliminar</button>
-            </form>
+            {{if .Writable}}
+              <span class="badge ok">Lectura / Escritura</span>
+            {{else if .OK}}
+              <span class="badge warn">Solo lectura</span>
+            {{else}}
+              <span class="badge err">{{.Status}}</span>
+            {{end}}
           </td>
         </tr>
         {{end}}
       </tbody>
     </table>
   {{else}}
-    <p class="muted">No hay carpetas raíz configuradas todavía.</p>
+    <p class="muted">No hay carpetas configuradas en <code>{{.ConfigPath}}</code>.</p>
+  {{end}}
+  <p class="muted" style="margin-bottom: 0;">Para añadir o cambiar carpetas del catálogo, edita <code>[[roots]]</code> en <code>{{.ConfigPath}}</code> y ejecuta <code>sudo ./deploy/install-systemd.sh --comics-group dietpi --skip-passwords</code> para alinear <code>ReadWritePaths</code> y permisos.</p>
+</section>
+
+<section class="card">
+  <h2>Optimizador CBR / CBZ (1 worker seguro para Raspberry Pi)</h2>
+  {{if .Roots}}
+  <form method="POST" action="/admin/optimize/start">
+    <div class="row">
+      <div class="field">
+        <label for="opt_root">Catálogo</label>
+        <select id="opt_root" name="root" required>
+          {{range .Roots}}
+          <option value="{{.Name}}">{{.Name}} ({{.Path}})</option>
+          {{end}}
+        </select>
+      </div>
+      <div class="field" style="flex: 2;">
+        <label for="opt_subpath">Subcarpeta o archivo opcional (vacío = todo el catálogo)</label>
+        <input id="opt_subpath" name="subpath" type="text" placeholder="Ej: Alan Moore/Swamp Thing/DI">
+      </div>
+    </div>
+    <div class="row" style="margin-top: .75rem;">
+      <div class="field">
+        <label for="opt_max_width">Ancho máx. px (0 = sin reescalar)</label>
+        <input id="opt_max_width" name="max_width" type="number" min="0" max="4000" value="2000">
+      </div>
+      <div class="field">
+        <label for="opt_quality">Calidad JPEG (40–95)</label>
+        <input id="opt_quality" name="quality" type="number" min="40" max="95" value="82">
+      </div>
+      <div class="field">
+        <label for="opt_backup">Carpeta respaldo</label>
+        <input id="opt_backup" name="backup_dir" type="text" value="bk">
+      </div>
+    </div>
+    <div class="actions" style="margin-top: .75rem; align-items: center;">
+      <label class="check" style="margin: 0;"><input type="checkbox" name="dry_run"> Simular (dry-run)</label>
+      <label class="check" style="margin: 0;"><input type="checkbox" name="delete_original"> Borrar original tras verificar</label>
+      <button type="submit" id="opt_start_btn" {{if eq .OptStatus.State "running"}}disabled{{end}}>Iniciar optimización</button>
+    </div>
+  </form>
+  {{else}}
+    <p class="muted">Configura primero una carpeta en <code>{{.ConfigPath}}</code>.</p>
   {{end}}
 
-  <form method="POST" action="/admin/roots/add" class="row" style="margin-top: 1rem;">
-    <div class="field">
-      <label for="root_name">Nombre visible en Panels</label>
-      <input id="root_name" name="name" type="text" placeholder="Ej: Marvel, Manga, Europeos" required>
+  <div id="opt_box" style="margin-top: 1rem;">
+    <div class="row" style="justify-content: space-between; align-items: center;">
+      <div id="opt_summary" class="muted">
+        Estado: <strong id="opt_state">{{.OptStatus.State}}</strong>
+        {{if .OptStatus.Target}} · Objetivo: <code>{{.OptStatus.Target}}</code>{{end}}
+        {{if gt .OptStatus.TotalFiles 0}} · Archivo {{.OptStatus.FileIndex}}/{{.OptStatus.TotalFiles}}{{end}}
+        {{if gt .OptStatus.PageTotal 0}} (pág. {{.OptStatus.PageDone}}/{{.OptStatus.PageTotal}}){{end}}
+        {{if .OptStatus.Elapsed}} · {{.OptStatus.Elapsed}}{{end}}
+      </div>
+      <form method="POST" action="/admin/optimize/cancel" id="opt_cancel_form" style="{{if ne .OptStatus.State "running"}}display:none;{{end}}">
+        <button type="submit" class="danger">Cancelar</button>
+      </form>
     </div>
-    <div class="field" style="flex: 2;">
-      <label for="root_path">Ruta absoluta en la Raspberry</label>
-      <input id="root_path" name="path" type="text" placeholder="/mnt/comics/marvel" required>
-    </div>
-    <button type="submit">Añadir carpeta</button>
-  </form>
+    <pre class="log" id="opt_log" style="{{if not .OptStatus.Logs}}display:none;{{end}}">{{range .OptStatus.Logs}}{{.}}
+{{end}}</pre>
+  </div>
 </section>
 
 <section class="card">
@@ -159,4 +208,46 @@
   </form>
   <p class="muted" style="margin-bottom: 0;">Para cambiar los puertos de escucha, edita <code>{{.ConfigPath}}</code> y reinicia el servicio <code>systemd</code>.</p>
 </section>
+
+<script>
+(function() {
+  var stateEl = document.getElementById('opt_state');
+  if (!stateEl || stateEl.textContent.trim() !== 'running') return;
+  var summaryEl = document.getElementById('opt_summary');
+  var logEl = document.getElementById('opt_log');
+  var cancelForm = document.getElementById('opt_cancel_form');
+  var startBtn = document.getElementById('opt_start_btn');
+  function poll() {
+    fetch('/admin/optimize/status', { credentials: 'same-origin' })
+      .then(function(r) { return r.ok ? r.json() : null; })
+      .then(function(s) {
+        if (!s) return;
+        var txt = 'Estado: <strong>' + s.state + '</strong>';
+        if (s.target) txt += ' · Objetivo: <code>' + s.target + '</code>';
+        if (s.total_files > 0) txt += ' · Archivo ' + s.file_index + '/' + s.total_files;
+        if (s.page_total > 0) txt += ' (pág. ' + s.page_done + '/' + s.page_total + ')';
+        if (s.bytes_before > 0) {
+          var mb1 = (s.bytes_before / 1048576).toFixed(1);
+          var mb2 = (s.bytes_after / 1048576).toFixed(1);
+          txt += ' · ' + mb1 + ' MB → ' + mb2 + ' MB';
+        }
+        if (s.elapsed) txt += ' · ' + s.elapsed;
+        summaryEl.innerHTML = txt;
+        if (s.logs && s.logs.length) {
+          logEl.style.display = 'block';
+          logEl.textContent = s.logs.join('\n');
+          logEl.scrollTop = logEl.scrollHeight;
+        }
+        if (s.state === 'running') {
+          setTimeout(poll, 2000);
+        } else {
+          if (cancelForm) cancelForm.style.display = 'none';
+          if (startBtn) startBtn.disabled = false;
+        }
+      })
+      .catch(function() { setTimeout(poll, 4000); });
+  }
+  setTimeout(poll, 1500);
+})();
+</script>
 {{end}}
