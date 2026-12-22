@@ -104,6 +104,38 @@ func TestAdminDisabledWithoutPasswordAndOptimizeFlow(t *testing.T) {
 		t.Fatalf("dashboard failed: status=%d", rec.Code)
 	}
 
+	// 4b. Browse catalog folder via /admin/optimize/browse (excludes bk/ and blocks traversal).
+	if err := os.MkdirAll(filepath.Join(comicsDir, "X-Men"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(comicsDir, "bk"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(comicsDir, "Issue 1.cbr"), []byte("dummy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/admin/optimize/browse?root=Marvel", nil)
+	req.AddCookie(cookies[0])
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("browse failed: status=%d", rec.Code)
+	}
+	var br browseResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &br); err != nil {
+		t.Fatalf("decode browse: %v", err)
+	}
+	if len(br.Folders) != 1 || br.Folders[0].Name != "X-Men" || len(br.Comics) != 1 || br.Comics[0].Name != "Issue 1.cbr" {
+		t.Fatalf("unexpected browse response: %+v", br)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/admin/optimize/browse?root=Marvel&subpath=../etc", nil)
+	req.AddCookie(cookies[0])
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on browse traversal, got %d", rec.Code)
+	}
+
 	// 5. Reject path traversal in optimizer subpath.
 	badForm := url.Values{"root": {"Marvel"}, "subpath": {"../etc"}, "max_width": {"2000"}, "quality": {"82"}}
 	req = httptest.NewRequest(http.MethodPost, "/admin/optimize/start", strings.NewReader(badForm.Encode()))

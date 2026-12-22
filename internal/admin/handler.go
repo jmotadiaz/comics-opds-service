@@ -91,6 +91,7 @@ func (h *Handler) Routes(mux *http.ServeMux, mountRootRedirect bool) {
 	protect := h.requireAdmin
 	mux.Handle("GET /admin", protect(http.HandlerFunc(h.handleDashboard)))
 	mux.Handle("GET /admin/{$}", protect(http.HandlerFunc(h.handleDashboard)))
+	mux.Handle("GET /admin/optimize/browse", protect(http.HandlerFunc(h.handleOptimizeBrowse)))
 	mux.Handle("POST /admin/optimize/start", protect(http.HandlerFunc(h.handleOptimizeStart)))
 	mux.Handle("POST /admin/optimize/cancel", protect(http.HandlerFunc(h.handleOptimizeCancel)))
 	mux.Handle("GET /admin/optimize/status", protect(http.HandlerFunc(h.handleOptimizeStatus)))
@@ -291,6 +292,89 @@ func (h *Handler) handleOptimizeStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(h.optimizer.Status())
+}
+
+type browseItem struct {
+	Name    string `json:"name"`
+	Subpath string `json:"subpath"`
+	SizeMB  string `json:"size_mb,omitempty"`
+}
+
+type browseResponse struct {
+	Root    string       `json:"root"`
+	Subpath string       `json:"subpath"`
+	Parent  string       `json:"parent"`
+	HasUp   bool         `json:"has_up"`
+	Folders []browseItem `json:"folders"`
+	Comics  []browseItem `json:"comics"`
+}
+
+func (h *Handler) handleOptimizeBrowse(w http.ResponseWriter, r *http.Request) {
+	rootName := strings.TrimSpace(r.URL.Query().Get("root"))
+	subPath := strings.TrimPrefix(strings.TrimSpace(r.URL.Query().Get("subpath")), "/")
+	if strings.Contains(subPath, "..") {
+		http.Error(w, "invalid path", http.StatusBadRequest)
+		return
+	}
+
+	cfg := h.cfgMgr.Get()
+	rp, err := library.Resolve(cfg.Roots, library.EncodeID(rootName, subPath))
+	if err != nil {
+		http.Error(w, "path not found", http.StatusNotFound)
+		return
+	}
+	if !rp.Info.IsDir() {
+		http.Error(w, "not a directory", http.StatusBadRequest)
+		return
+	}
+
+	folders, comics, err := library.ListDir(rp)
+	if err != nil {
+		http.Error(w, "failed to read directory", http.StatusInternalServerError)
+		return
+	}
+
+	resp := browseResponse{
+		Root:    rp.RootName,
+		Subpath: rp.RelPath,
+		HasUp:   rp.RelPath != "",
+		Folders: make([]browseItem, 0, len(folders)),
+		Comics:  make([]browseItem, 0, len(comics)),
+	}
+	if rp.RelPath != "" {
+		if idx := strings.LastIndex(rp.RelPath, "/"); idx >= 0 {
+			resp.Parent = rp.RelPath[:idx]
+		}
+	}
+
+	for _, f := range folders {
+		if f.Name == "bk" {
+			continue
+		}
+		childSub := f.Name
+		if rp.RelPath != "" {
+			childSub = rp.RelPath + "/" + f.Name
+		}
+		resp.Folders = append(resp.Folders, browseItem{
+			Name:    f.Name,
+			Subpath: childSub,
+		})
+	}
+	for _, c := range comics {
+		childSub := c.Name
+		if rp.RelPath != "" {
+			childSub = rp.RelPath + "/" + c.Name
+		}
+		resp.Comics = append(resp.Comics, browseItem{
+			Name:    c.Name,
+			Subpath: childSub,
+			SizeMB:  fmt.Sprintf("%.1f MB", float64(c.Size)/(1024*1024)),
+		})
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (h *Handler) handleOPDSUpdate(w http.ResponseWriter, r *http.Request) {

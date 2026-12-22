@@ -87,10 +87,20 @@
         </select>
       </div>
       <div class="field" style="flex: 2;">
-        <label for="opt_subpath">Subcarpeta o archivo opcional (vacío = todo el catálogo)</label>
-        <input id="opt_subpath" name="subpath" type="text" placeholder="Ej: Alan Moore/Swamp Thing/DI">
+        <label for="opt_subpath">Objetivo seleccionado (navega abajo por carpetas o elige un cómic)</label>
+        <input id="opt_subpath" name="subpath" type="text" placeholder="(Todo el catálogo seleccionado)" readonly>
       </div>
+      <button type="button" id="opt_clear_sel" class="sec">Raíz completa</button>
     </div>
+
+    <div class="browser" id="opt_browser">
+      <div class="browser-bar">
+        <span id="opt_crumb" class="muted">Cargando carpetas...</span>
+        <span id="opt_counts" class="muted"></span>
+      </div>
+      <div id="opt_list"></div>
+    </div>
+
     <div class="row" style="margin-top: .75rem;">
       <div class="field">
         <label for="opt_max_width">Ancho máx. px (0 = sin reescalar)</label>
@@ -211,6 +221,92 @@
 
 <script>
 (function() {
+  // Interactive folder & comic browser for the Optimizer
+  var rootSel = document.getElementById('opt_root');
+  var subInput = document.getElementById('opt_subpath');
+  var clearBtn = document.getElementById('opt_clear_sel');
+  var crumbEl = document.getElementById('opt_crumb');
+  var countsEl = document.getElementById('opt_counts');
+  var listEl = document.getElementById('opt_list');
+  var curDir = '';
+
+  function loadDir(dirPath) {
+    if (!rootSel || !listEl) return;
+    var root = rootSel.value;
+    curDir = dirPath || '';
+    subInput.value = curDir;
+    crumbEl.textContent = '/' + root + (curDir ? '/' + curDir : '');
+    countsEl.textContent = 'Cargando...';
+    fetch('/admin/optimize/browse?root=' + encodeURIComponent(root) + '&subpath=' + encodeURIComponent(curDir), { credentials: 'same-origin' })
+      .then(function(r) { return r.ok ? r.json() : Promise.reject(); })
+      .then(function(data) {
+        listEl.innerHTML = '';
+        countsEl.textContent = data.folders.length + ' carpetas · ' + data.comics.length + ' cómics';
+        if (data.has_up) {
+          var upBtn = document.createElement('button');
+          upBtn.type = 'button';
+          upBtn.className = 'browser-item';
+          upBtn.innerHTML = '<span>⬆ .. (subir)</span><span class="muted">carpeta padre</span>';
+          upBtn.onclick = function() { loadDir(data.parent); };
+          listEl.appendChild(upBtn);
+        }
+        data.folders.forEach(function(f) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'browser-item';
+          var left = document.createElement('span');
+          left.textContent = '📁 ' + f.name;
+          var right = document.createElement('span');
+          right.className = 'muted';
+          right.textContent = 'abrir →';
+          btn.appendChild(left);
+          btn.appendChild(right);
+          btn.onclick = function() { loadDir(f.subpath); };
+          listEl.appendChild(btn);
+        });
+        data.comics.forEach(function(c) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'browser-item';
+          var left = document.createElement('span');
+          left.textContent = '📘 ' + c.name;
+          var right = document.createElement('span');
+          right.className = 'muted';
+          right.textContent = c.size_mb;
+          btn.appendChild(left);
+          btn.appendChild(right);
+          btn.onclick = function() {
+            var all = listEl.querySelectorAll('.browser-item.selected');
+            for (var i = 0; i < all.length; i++) all[i].classList.remove('selected');
+            if (subInput.value === c.subpath) {
+              subInput.value = curDir;
+            } else {
+              btn.classList.add('selected');
+              subInput.value = c.subpath;
+            }
+          };
+          listEl.appendChild(btn);
+        });
+        if (!data.has_up && data.folders.length === 0 && data.comics.length === 0) {
+          var empty = document.createElement('div');
+          empty.className = 'muted';
+          empty.style.padding = '.6rem .75rem';
+          empty.textContent = 'Carpeta vacía';
+          listEl.appendChild(empty);
+        }
+      })
+      .catch(function() {
+        countsEl.textContent = 'Error al listar';
+      });
+  }
+
+  if (rootSel) {
+    rootSel.addEventListener('change', function() { loadDir(''); });
+    if (clearBtn) clearBtn.addEventListener('click', function() { loadDir(''); });
+    loadDir('');
+  }
+
+  // Live progress poller (active only while an optimization job is running)
   var stateEl = document.getElementById('opt_state');
   if (!stateEl || stateEl.textContent.trim() !== 'running') return;
   var summaryEl = document.getElementById('opt_summary');
